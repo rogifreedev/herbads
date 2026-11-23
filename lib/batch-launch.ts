@@ -17,6 +17,8 @@ import {
   validateLaunchActivation
 } from "@/lib/batch-launch-plan";
 import {
+  BATCH_CAMPAIGN_FIELDS,
+  BATCH_TEMPLATE_FIELDS,
   getLiveBatchLeadFormId,
   getLiveBatchOptions,
   isMetaRateLimitError,
@@ -472,33 +474,45 @@ export async function createBatchLaunch(clientId: string, input: BatchLaunchInpu
   const media = await listBatchMedia(input.folderId, clientId);
   const metaId = account.meta_account_id.replace(/^act_/, "");
   const stored = await storedBatchOptions(account.id);
-  let storedCampaign = stored.campaigns.find((item) => item.id === input.campaignId);
+  let campaign = stored.campaigns.find((item) => item.id === input.campaignId);
   let selectedTemplate = variantSource?.state.adsetId === input.templateId
     ? variantTemplate(variantSource) : stored.templates.find((item) => item.id === input.templateId);
-  if ((!storedCampaign || !selectedTemplate) && process.env.META_SYSTEM_USER_ACCESS_TOKEN?.trim()) {
-    try {
-      const live = await getLiveBatchOptions(account.meta_account_id);
-      storedCampaign ??= live.campaigns.find((item) => item.id === input.campaignId);
-      selectedTemplate ??= live.templates.find((item) => item.id === input.templateId);
-    } catch (error) {
-      if (!isMetaRateLimitError(error)) throw error;
+  if (process.env.META_SYSTEM_USER_ACCESS_TOKEN?.trim()) {
+    // Catalog snapshots can contain only status fields or an outdated PAUSED campaign.
+    // Hydrate the selected objects only; a full account scan is unnecessary here.
+    const [liveCampaign, liveTemplate] = await Promise.all([
+      !campaign || campaign.status !== "ACTIVE" || !campaign.objective
+        ? metaLaunchRequest<Record<string, unknown>>(`${input.campaignId}?fields=${BATCH_CAMPAIGN_FIELDS}`) : null,
+      !completeBatchTemplate(selectedTemplate?.raw)
+        ? metaLaunchRequest<Record<string, unknown>>(`${input.templateId}?fields=${BATCH_TEMPLATE_FIELDS}`) : null
+    ]);
+    if (liveCampaign) {
+      if (String(liveCampaign.id) !== input.campaignId || String(liveCampaign.account_id) !== metaId)
+        throw new Error("Kampagne gehoert nicht zum Werbekonto.");
+      campaign = mapBatchCampaign(liveCampaign);
+    }
+    if (liveTemplate) {
+      if (String(liveTemplate.id) !== input.templateId || String(liveTemplate.account_id) !== metaId)
+        throw new Error("Vorlage gehoert nicht zum Werbekonto.");
+      selectedTemplate = {
+        id: input.templateId, name: String(liveTemplate.name ?? selectedTemplate?.name ?? input.templateId),
+        campaignId: String(liveTemplate.campaign_id ?? ""), raw: liveTemplate
+      };
     }
   }
-  if (!storedCampaign || !selectedTemplate)
+  if (!campaign || !selectedTemplate)
     throw new Error("Die gespeicherte Kampagne oder das Referenz-Adset ist nicht mehr verfuegbar.");
-  const rawCampaign: Record<string, unknown> = { ...storedCampaign, account_id: metaId };
   const template: Record<string, unknown> = {
     ...selectedTemplate.raw,
     id: selectedTemplate.id,
     name: selectedTemplate.name,
     account_id: metaId
   };
-  if (rawCampaign.status !== "ACTIVE")
+  if (campaign.status !== "ACTIVE")
     throw new Error("Die Kampagne ist nicht mehr aktiv. Bitte eine aktive Kampagne auswaehlen.");
   const files = validateGroups(input.groups, media.files);
   const sourceGroups = structuredClone(input.groups);
   input = { ...input, groups: expandBatchDescriptionVariants(input.groups, input.copy) };
-  const campaign = mapBatchCampaign(rawCampaign);
   validateLaunchActivation(input.activate, campaign, input.activationBudget);
   const adsetPayload = buildAdSetPayload(input.name, campaign, template, input.settings, account.currency);
   const creativeDestination =
@@ -571,6 +585,12 @@ export async function getBatchLaunchJob(clientId: string, jobId: string) {
     .single();
   if (error) throw new Error(error.message);
   return data as BatchLaunchJobRow;
+}
+
+function completeBatchTemplate(raw?: Record<string, unknown>) {
+  return Boolean(raw && typeof raw.optimization_goal === "string" && raw.optimization_goal.trim() &&
+    typeof raw.billing_event === "string" && raw.billing_event.trim() &&
+    raw.targeting && typeof raw.targeting === "object" && !Array.isArray(raw.targeting) && Object.keys(raw.targeting).length);
 }
 
 function assertVariantSource(row: BatchLaunchJobRow, folderId: string, accountId = row.ad_account_id) {

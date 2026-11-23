@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
 let storedCurrency: string | null;
 let storedCampaignStatus: string;
 let storedCampaignAvailable: boolean;
+let storedDailyBudget: number;
+let storedLifetimeBudget: number;
 let storedTemplate: typeof template | null;
 let variantSource: BatchLaunchJobRow | null;
 let requestJob: BatchLaunchJobRow | null;
@@ -27,12 +29,15 @@ vi.mock("@/lib/meta/batch-launch", async (original) => ({
 }));
 import { createBatchLaunch, getBatchVariantDraft, saveLaunchPreset, mapLaunchJob, type BatchLaunchJobRow } from "@/lib/batch-launch";
 import { campaign, feed, story, launchInput, template } from "./batch-launch-fixtures";
+import { BATCH_CAMPAIGN_FIELDS, BATCH_TEMPLATE_FIELDS, MetaLaunchError } from "@/lib/meta/batch-launch";
 
 beforeEach(() => {
   vi.stubEnv("META_SYSTEM_USER_ACCESS_TOKEN", "test-token");
   storedCurrency = "EUR";
   storedCampaignStatus = "ACTIVE";
   storedCampaignAvailable = true;
+  storedDailyBudget = 0;
+  storedLifetimeBudget = 0;
   storedTemplate = structuredClone(template);
   variantSource = null;
   requestJob = null;
@@ -87,7 +92,8 @@ beforeEach(() => {
           const data =
             table === "meta_campaigns"
               ? storedCampaignAvailable
-                ? [{ meta_campaign_id: campaign.id, name: campaign.name, objective: campaign.objective, status: storedCampaignStatus, raw: campaign }]
+                ? [{ meta_campaign_id: campaign.id, name: campaign.name, objective: campaign.objective, status: storedCampaignStatus,
+                    raw: { ...campaign, daily_budget: storedDailyBudget, lifetime_budget: storedLifetimeBudget } }]
                 : []
               : table === "meta_ad_sets"
                 ? storedTemplate
@@ -168,14 +174,16 @@ describe("batch creation defaults", () => {
       })
     );
   });
-  it("uses live Meta options when a newly created campaign and reference adset are not synchronized yet", async () => {
+  it("loads only the selected objects when a campaign and reference adset are not synchronized yet", async () => {
     storedCampaignAvailable = false;
     storedTemplate = null;
 
     const job = await createBatchLaunch("client", launchInput);
 
     expect(job.status).toBe("pending");
-    expect(mocks.options).toHaveBeenCalledWith("act_111");
+    expect(mocks.meta).toHaveBeenCalledWith(`${campaign.id}?fields=${BATCH_CAMPAIGN_FIELDS}`);
+    expect(mocks.meta).toHaveBeenCalledWith(`${template.id}?fields=${BATCH_TEMPLATE_FIELDS}`);
+    expect(mocks.options).not.toHaveBeenCalled();
     expect(mocks.insert).toHaveBeenCalledOnce();
   });
   it("inherits the lead form when the reference adset uses Meta Instant Forms", async () => {
@@ -304,11 +312,83 @@ describe("batch creation defaults", () => {
     "rejects a destination that is now %s before any write",
     async (status) => {
       storedCampaignStatus = status;
+      mocks.meta.mockResolvedValue({ ...campaign, account_id: "111", status });
       await expect(createBatchLaunch("client", launchInput)).rejects.toThrow(/nicht mehr aktiv/);
       expect(mocks.insert).not.toHaveBeenCalled();
-      expect(mocks.meta).not.toHaveBeenCalled();
+      expect(mocks.meta).toHaveBeenCalledExactlyOnceWith(`${campaign.id}?fields=${BATCH_CAMPAIGN_FIELDS}`);
     }
   );
+  it("rechecks a stale PAUSED campaign against Meta before rejecting an active selection", async () => {
+    storedCampaignStatus = "PAUSED";
+    await createBatchLaunch("client", launchInput);
+    expect(mocks.insert).toHaveBeenCalledOnce();
+    expect(mocks.meta).toHaveBeenCalledExactlyOnceWith(`${campaign.id}?fields=${BATCH_CAMPAIGN_FIELDS}`);
+    expect(mocks.insert.mock.calls[0][0].payload.campaign.status).toBe("ACTIVE");
+  });
+  it.each(["optimization_goal", "billing_event", "targeting"])("hydrates missing %s from the selected Meta adset", async (field) => {
+    const partial: Record<string, unknown> = { ...template };
+    delete partial[field];
+    storedTemplate = partial as typeof template;
+    await createBatchLaunch("client", launchInput);
+    expect(mocks.meta).toHaveBeenCalledExactlyOnceWith(`${template.id}?fields=${BATCH_TEMPLATE_FIELDS}`);
+    expect(mocks.insert.mock.calls[0][0].payload.adsetPayload).toMatchObject({
+      optimization_goal: template.optimization_goal, billing_event: template.billing_event,
+      targeting: { age_min: 25, genders: [2] }
+    });
+    expect(partial).not.toHaveProperty(field);
+  });
+  it("repairs an Adyro-style status-only catalog entry and stale campaign together", async () => {
+    storedCampaignStatus = "PAUSED";
+    storedTemplate = { id: template.id, campaign_id: campaign.id } as typeof template;
+    await createBatchLaunch("client", launchInput);
+    expect(mocks.meta).toHaveBeenCalledTimes(2);
+    expect(mocks.meta.mock.calls.every(([, body]) => body === undefined)).toBe(true);
+    expect(mocks.options).not.toHaveBeenCalled();
+    expect(mocks.insert.mock.calls[0][0].payload.adsetPayload).toMatchObject({
+      optimization_goal: "OFFSITE_CONVERSIONS", billing_event: "IMPRESSIONS", status: "PAUSED"
+    });
+  });
+  it("does not invent optimization or billing defaults if Meta also omits them", async () => {
+    storedTemplate = { id: template.id } as typeof template;
+    mocks.meta.mockResolvedValue({ id: template.id, account_id: "111", targeting: template.targeting });
+    await expect(createBatchLaunch("client", launchInput)).rejects.toThrow(/Optimierungsziel oder Abrechnungsart/);
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+  it.each(["campaign", "template"])("validates the refreshed %s belongs to the selected account", async (object) => {
+    if (object === "campaign") storedCampaignStatus = "PAUSED";
+    else storedTemplate = null;
+    mocks.meta.mockResolvedValue({ ...(object === "campaign" ? campaign : template), account_id: "999" });
+    await expect(createBatchLaunch("client", launchInput)).rejects.toThrow(/gehoert nicht zum Werbekonto/);
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+  it("surfaces a failed refresh instead of presenting stale status as a confirmed inactive campaign", async () => {
+    storedCampaignStatus = "PAUSED";
+    const failure = new MetaLaunchError("Meta rate limit", false, { code: 17 });
+    mocks.meta.mockRejectedValue(failure);
+    await expect(createBatchLaunch("client", launchInput)).rejects.toBe(failure);
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+  it.each(["daily", "lifetime"])("preserves normalized %s CBO budgets without remapping them to zero", async (kind) => {
+    storedDailyBudget = kind === "daily" ? 10000 : 0;
+    storedLifetimeBudget = kind === "lifetime" ? 100000 : 0;
+    await createBatchLaunch("client", { ...launchInput, settings: { ...launchInput.settings, dailyBudget: "" },
+      activate: true, activationBudget: { dailyBudget: storedDailyBudget, lifetimeBudget: storedLifetimeBudget } });
+    const payload = mocks.insert.mock.calls[0][0].payload;
+    expect(payload.campaign).toMatchObject({ dailyBudget: storedDailyBudget, lifetimeBudget: storedLifetimeBudget });
+    expect(payload.adsetPayload).not.toHaveProperty("daily_budget");
+    expect(payload.adsetPayload).not.toHaveProperty("bid_strategy");
+    expect(payload.adsetPayload.status).toBe("PAUSED");
+    expect(mocks.meta).not.toHaveBeenCalled();
+  });
+  it("uses the freshly loaded CBO budget when the stored campaign was stale", async () => {
+    storedCampaignStatus = "PAUSED";
+    mocks.meta.mockResolvedValue({ ...campaign, account_id: "111", daily_budget: "12500" });
+    await createBatchLaunch("client", { ...launchInput, settings: { ...launchInput.settings, dailyBudget: "" },
+      activate: true, activationBudget: { dailyBudget: 12500, lifetimeBudget: 0 } });
+    const payload = mocks.insert.mock.calls[0][0].payload;
+    expect(payload.campaign.dailyBudget).toBe(12500);
+    expect(payload.adsetPayload).not.toHaveProperty("daily_budget");
+  });
 });
 
 describe("intentional batch variants", () => {
@@ -353,6 +433,18 @@ describe("intentional batch variants", () => {
     expect((await createBatchLaunch("client", input())).id).toBe("existing");
     expect(mocks.media).not.toHaveBeenCalled();
     expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+  it("hydrates a partial legacy variant template without changing its saved copy or source job", async () => {
+    variantSource!.payload.adsetPayload = { targeting: template.targeting };
+    const original = structuredClone(variantSource);
+    mocks.meta.mockResolvedValue({ ...template, id: "100", name: "Original Adset", status: "PAUSED" });
+    await createBatchLaunch("client", input());
+    expect(mocks.meta).toHaveBeenCalledExactlyOnceWith(`100?fields=${BATCH_TEMPLATE_FIELDS}`);
+    expect(mocks.rpc.mock.calls[0][1].p_payload.adsetPayload).toMatchObject({
+      optimization_goal: template.optimization_goal, billing_event: template.billing_event, status: "PAUSED"
+    });
+    expect(mocks.rpc.mock.calls[0][1].p_payload.input.copy).toMatchObject(launchInput.copy);
+    expect(variantSource).toEqual(original);
   });
   it("rejects reusing a request for another campaign", async () => {
     requestJob = { ...variantSource!, source_job_id: sourceId, meta_campaign_id: "999" };
