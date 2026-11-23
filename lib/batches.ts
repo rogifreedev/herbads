@@ -6,6 +6,8 @@ import { driveRequest, fetchDriveMetadata, hasDriveCredentials } from "@/lib/goo
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/service-role";
 import { applyBatchAdsetStatuses, batchAdsetSchedule, getBatchMetaState, readBatchAdsetStatuses } from "@/lib/batch-status";
 import { readBatchMetaCatalog } from "@/lib/batch-meta-catalog";
+import { attachBatchVersions, readBatchVersions } from "@/lib/batch-versions";
+import type { BatchLaunchVersion } from "@/lib/batch-launch-types";
 
 export type BatchCheckStatus = "idle" | "running" | "completed" | "failed";
 
@@ -57,6 +59,7 @@ export type BatchMetaMatch = {
 };
 
 export type BatchOverviewItem = {
+  versions?: BatchLaunchVersion[];
   id: string;
   sourceFolderId: string | null;
   sourceFolderLabel: string | null;
@@ -595,12 +598,18 @@ export async function getBatchOverview(clientId: string): Promise<BatchOverview>
   }
 
   const { items, error } = await listStoredBatchItems(clientId);
-  const overviewItems = items;
+  let overviewItems = items;
+  let versionError: string | null = null;
+  try {
+    overviewItems = attachBatchVersions(items, await readBatchVersions(clientId));
+  } catch {
+    versionError = "Batch-Versionen konnten nicht geladen werden. Bitte erneut laden.";
+  }
 
   return {
     settings: {
       ...settings,
-      lastCheckError: settingsError ?? error ?? settings.lastCheckError
+      lastCheckError: settingsError ?? error ?? versionError ?? settings.lastCheckError
     },
     items: overviewItems,
     totals: {

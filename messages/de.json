@@ -14,6 +14,11 @@
     "cancelNotice": "Weitere Schritte werden gestoppt. Ein bereits laufender Meta-Schritt kann noch abgeschlossen werden. Bereits erstellte Objekte werden nicht gelöscht und aktive Anzeigen nicht pausiert. Der Upload kann danach nicht fortgesetzt werden."
   },
   "batchLaunch": {
+    "createVariant": "Neue Variante",
+    "variantTitle": "Batch als neue Variante erstellen",
+    "variantSource": "Vorlage",
+    "variantLabel": "Versionszusatz (optional)",
+    "variantMediaChanged": "Dateien der Vorlage wurden in Drive verändert oder entfernt. Bitte die Medienzuordnung vor dem Erstellen prüfen.",
     "retryCancelled": "Einstellungen korrigieren und neu erstellen",
     "retryCancelledNotice": "Der alte Upload bleibt abgebrochen. Ein neuer Versuch erstellt ein neues Adset; vorhandene Meta-Objekte werden nicht gelöscht oder aktiviert. Bitte Facebook-/Instagram-Auswahl und Medien-Zuordnung prüfen.",
     "retryCancelledBlocked": "Es wurden bereits Anzeigen erstellt oder ein Meta-Schritt ist noch unklar. Bitte die vorhandenen Objekte in Meta prüfen; ein neuer Versuch ist zum Schutz vor doppelten Anzeigen gesperrt.",
@@ -397,6 +402,8 @@
     "noStablePatterns": "Noch keine stabilen Patterns gefunden. Es braucht mehrere Creatives mit Spend und idealerweise gespeicherte AI-Analysen."
   },
   "batches": {
+    "versions": "Versionen",
+    "versionCount": "{count, plural, one {# Version} other {# Versionen}}",
     "subtitle": "Gespeicherter Batch-Snapshot aus Supabase. Drive wird nur täglich per Cron oder manuell überprüft.",
     "noFolderTitle": "Kein Batch-Ordner verbunden",
     "noFolderDescription": "Speichere zuerst mindestens einen Google Drive Root-Folder für die Batch-Unterordner.",

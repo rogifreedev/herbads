@@ -127,7 +127,10 @@ async function refreshStatuses(clientId: string): Promise<BatchStatusRefreshResu
     matches.push(...(data ?? []) as StoredMatch[]);
     if ((data?.length ?? 0) < 500) break;
   }
-  const adsets = await readBatchAdsetStatuses(clientId, matches.map((match) => match.match_id));
+  const { readBatchVersions } = await import("@/lib/batch-versions");
+  const versions = await readBatchVersions(clientId);
+  const linkedIds = [...new Set([...matches.map((match) => match.match_id), ...versions.flatMap((version) => version.adsetId ? [version.adsetId] : [])])];
+  const adsets = await readBatchAdsetStatuses(clientId, linkedIds);
   const ids = [...new Set(adsets.map((adset) => adset.meta_adset_id).filter((id) => /^\d+$/.test(id)))];
   const current = new Map<string, MetaStatus>();
   for (let offset = 0; offset < ids.length; offset += 50) {
@@ -182,7 +185,7 @@ async function refreshStatuses(clientId: string): Promise<BatchStatusRefreshResu
   return {
     changed,
     checked: current.size,
-    unavailable: new Set(matches.map((match) => match.match_id)).size - adsets.filter((adset) => current.has(adset.meta_adset_id)).length,
+    unavailable: linkedIds.length - adsets.filter((adset) => current.has(adset.meta_adset_id)).length,
     checkedAt: new Date().toISOString()
   };
 }

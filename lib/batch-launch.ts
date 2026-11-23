@@ -1,6 +1,7 @@
 import "server-only";
 import { normalizeBatchCopy } from "@/lib/batch-launch-copy";
 import { canRestartBatch } from "@/lib/batch-launch-retry";
+import { isBatchUuid, originalBatchGroups } from "@/lib/batch-variants";
 import { getLiveBatchIdentities } from "@/lib/meta/batch-identities";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/service-role";
 import { listBatchMedia } from "@/lib/batch-launch-drive";
@@ -31,10 +32,14 @@ import type {
   BatchLaunchPreset,
   BatchLaunchState,
   BatchMediaFile,
-  BatchCampaign
+  BatchCampaign,
+  BatchAdGroup,
+  BatchVariantDraft,
+  BatchTemplate
 } from "@/lib/batch-launch-types";
 
 export type BatchLaunchPayload = {
+  sourceGroups?: BatchAdGroup[];
   descriptionVariantsExpanded?: boolean;
   input: BatchLaunchInput;
   files: BatchMediaFile[];
@@ -45,6 +50,10 @@ export type BatchLaunchPayload = {
 };
 
 export type BatchLaunchJobRow = {
+  variant_number?: number;
+  variant_label?: string | null;
+  source_job_id?: string | null;
+  request_id?: string | null;
   queue_enabled?: boolean;
   control_status?: "run" | "pause" | "cancel";
   id: string;
@@ -66,13 +75,18 @@ export type BatchLaunchJobRow = {
 
 export function mapLaunchJob(row: BatchLaunchJobRow): BatchLaunchJob {
   return {
+    variantNumber: row.variant_number ?? 1,
+    variantLabel: row.variant_label ?? null,
+    sourceJobId: row.source_job_id ?? null,
     ...(canRestartBatch(row, Boolean(row.lease_token))
       ? {
           retryDraft: {
             campaignId: row.payload.input.campaignId,
             templateId: row.payload.input.templateId,
             settings: row.payload.input.settings,
-            copy: normalizeBatchCopy(row.payload.input.copy)
+            copy: normalizeBatchCopy(row.payload.input.copy),
+            sourceJobId: row.source_job_id ?? undefined,
+            variantLabel: row.variant_label ?? undefined
           }
         }
       : {}),
@@ -433,6 +447,23 @@ export async function getBatchLaunchIdentities(clientId: string, accountId: stri
 export async function createBatchLaunch(clientId: string, input: BatchLaunchInput) {
   if (!input || !/^\d+$/.test(input.campaignId) || !/^\d+$/.test(input.templateId))
     throw new Error("Kampagne oder Vorlagen-Adset fehlt.");
+  let variantSource: BatchLaunchJobRow | undefined;
+  if (input.sourceJobId || input.requestId) {
+    if (!isBatchUuid(input.sourceJobId) || !isBatchUuid(input.requestId))
+      throw new Error("Ungueltige Versionsvorlage oder Erstellungsschluessel.");
+    const existing = await getBatchLaunchByRequest(clientId, input.requestId);
+    if (existing) {
+      if (existing.ad_account_id !== input.accountId || existing.drive_folder_id !== input.folderId ||
+          existing.meta_campaign_id !== input.campaignId || existing.source_job_id !== input.sourceJobId)
+        throw new Error("Dieser Erstellungsschluessel gehoert zu einer anderen Variante.");
+      return mapLaunchJob(existing);
+    }
+    const source = await getBatchLaunchJob(clientId, input.sourceJobId);
+    assertVariantSource(source, input.folderId, input.accountId);
+    variantSource = source;
+  }
+  if (input.variantLabel !== undefined && (typeof input.variantLabel !== "string" || input.variantLabel.length > 80))
+    throw new Error("Der Versionszusatz darf hoechstens 80 Zeichen enthalten.");
   const account = await resolveLaunchCurrency(await launchAccount(clientId, input.accountId));
   const folder = await launchFolder(clientId, input.folderId);
   input = { ...input, name: batchAdsetName(folder.name) };
@@ -442,7 +473,8 @@ export async function createBatchLaunch(clientId: string, input: BatchLaunchInpu
   const metaId = account.meta_account_id.replace(/^act_/, "");
   const stored = await storedBatchOptions(account.id);
   let storedCampaign = stored.campaigns.find((item) => item.id === input.campaignId);
-  let selectedTemplate = stored.templates.find((item) => item.id === input.templateId);
+  let selectedTemplate = variantSource?.state.adsetId === input.templateId
+    ? variantTemplate(variantSource) : stored.templates.find((item) => item.id === input.templateId);
   if ((!storedCampaign || !selectedTemplate) && process.env.META_SYSTEM_USER_ACCESS_TOKEN?.trim()) {
     try {
       const live = await getLiveBatchOptions(account.meta_account_id);
@@ -464,15 +496,18 @@ export async function createBatchLaunch(clientId: string, input: BatchLaunchInpu
   if (rawCampaign.status !== "ACTIVE")
     throw new Error("Die Kampagne ist nicht mehr aktiv. Bitte eine aktive Kampagne auswaehlen.");
   const files = validateGroups(input.groups, media.files);
+  const sourceGroups = structuredClone(input.groups);
   input = { ...input, groups: expandBatchDescriptionVariants(input.groups, input.copy) };
   const campaign = mapBatchCampaign(rawCampaign);
   validateLaunchActivation(input.activate, campaign, input.activationBudget);
   const adsetPayload = buildAdSetPayload(input.name, campaign, template, input.settings, account.currency);
   const creativeDestination =
     adsetPayload.destination_type === "ON_AD"
-      ? { type: "ON_AD" as const, leadFormId: await getLiveBatchLeadFormId(selectedTemplate.id) }
+      ? { type: "ON_AD" as const, leadFormId: variantSource?.state.adsetId === input.templateId && variantSource.payload.creativeDestination?.type === "ON_AD"
+          ? variantSource.payload.creativeDestination.leadFormId : await getLiveBatchLeadFormId(selectedTemplate.id) }
       : { type: "WEBSITE" as const };
   const payload: BatchLaunchPayload = {
+    sourceGroups,
     input,
     files,
     metaAccountId: account.meta_account_id,
@@ -482,6 +517,15 @@ export async function createBatchLaunch(clientId: string, input: BatchLaunchInpu
     descriptionVariantsExpanded: true
   };
   const db = createSupabaseServiceRoleClient();
+  if (input.sourceJobId) {
+    const { data, error } = await db.rpc("create_batch_launch_variant", {
+      p_client_id: clientId, p_account_id: account.id, p_folder_id: input.folderId,
+      p_campaign_id: input.campaignId, p_source_job_id: input.sourceJobId, p_request_id: input.requestId,
+      p_base_name: input.name, p_label: input.variantLabel?.trim() || null, p_payload: payload
+    }).single();
+    if (error) throw new Error(error.message);
+    return mapLaunchJob(data as BatchLaunchJobRow);
+  }
   const { data, error } = await db
     .from("batch_launch_jobs")
     .insert({
@@ -504,6 +548,7 @@ export async function createBatchLaunch(clientId: string, input: BatchLaunchInpu
       .eq("ad_account_id", account.id)
       .eq("drive_folder_id", input.folderId)
       .eq("meta_campaign_id", input.campaignId)
+      .eq("variant_number", 1)
       .order("created_at", { ascending: false })
       .limit(1000);
     if (existing.error) throw new Error(existing.error.message);
@@ -526,4 +571,45 @@ export async function getBatchLaunchJob(clientId: string, jobId: string) {
     .single();
   if (error) throw new Error(error.message);
   return data as BatchLaunchJobRow;
+}
+
+function assertVariantSource(row: BatchLaunchJobRow, folderId: string, accountId = row.ad_account_id) {
+  if (row.drive_folder_id !== folderId || row.ad_account_id !== accountId || row.status !== "completed" ||
+      row.lease_token || !row.state.adsetId)
+    throw new Error("Nur abgeschlossene Uploads dieses Batches und Werbekontos koennen als Vorlage dienen.");
+}
+
+function variantTemplate(source: BatchLaunchJobRow): BatchTemplate {
+  return {
+    id: source.state.adsetId!, name: source.name, campaignId: source.meta_campaign_id,
+    raw: { ...source.payload.adsetPayload, id: source.state.adsetId,
+      account_id: source.payload.metaAccountId.replace(/^act_/, ""), campaign_id: source.meta_campaign_id }
+  };
+}
+
+export async function getBatchLaunchByRequest(clientId: string, requestId: string) {
+  if (!isBatchUuid(requestId)) throw new Error("Ungueltiger Erstellungsschluessel.");
+  const { data, error } = await createSupabaseServiceRoleClient().from("batch_launch_jobs")
+    .select("*").eq("client_id", clientId).eq("request_id", requestId).maybeSingle();
+  if (error) throw new Error(error.message);
+  return data as BatchLaunchJobRow | null;
+}
+
+export async function getBatchVariantDraft(clientId: string, folderId: string, sourceJobId: string, requestId: string): Promise<BatchVariantDraft> {
+  if (!isBatchUuid(sourceJobId) || !isBatchUuid(requestId)) throw new Error("Ungueltige Versionsvorlage.");
+  const source = await getBatchLaunchJob(clientId, sourceJobId);
+  assertVariantSource(source, folderId);
+  await launchFolder(clientId, folderId);
+  const { data, error } = await createSupabaseServiceRoleClient().from("batch_launch_jobs")
+    .select("variant_number").eq("client_id", clientId).eq("ad_account_id", source.ad_account_id)
+    .eq("drive_folder_id", folderId).order("variant_number", { ascending: false }).limit(1).maybeSingle();
+  if (error) throw new Error(error.message);
+  return {
+    sourceJobId, sourceName: source.name, requestId, nextVersion: (data?.variant_number ?? 1) + 1,
+    accountId: source.ad_account_id, folderId,
+    campaignId: source.payload.input.campaignId, templateId: source.state.adsetId!, template: variantTemplate(source),
+    settings: source.payload.input.settings, copy: normalizeBatchCopy(source.payload.input.copy),
+    groups: source.payload.sourceGroups ?? originalBatchGroups(source.payload.input.groups, Boolean(source.payload.descriptionVariantsExpanded)),
+    files: source.payload.files
+  };
 }

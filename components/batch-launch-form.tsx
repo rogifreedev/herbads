@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import {
   ArrowLeft,
+  Copy,
   ExternalLink,
   Film,
   ImageIcon,
@@ -32,6 +33,7 @@ import { BatchTemplateSelect } from "@/components/batch-template-select";
 import { MAX_COPY_VARIANTS, normalizeBatchCopy } from "@/lib/batch-launch-copy";
 import { batchLaunchBlockerTargets, getBatchLaunchBlockers } from "@/lib/batch-launch-readiness";
 import { resolveBatchIdentity } from "@/lib/batch-launch-identities";
+import { batchVariantName, restoreBatchVariantGroups } from "@/lib/batch-variants";
 import {
   Dialog,
   DialogContent,
@@ -62,7 +64,8 @@ import type {
   BatchLaunchJob,
   BatchLaunchPreset,
   BatchTemplateCopySource,
-  BatchMediaFile
+  BatchMediaFile,
+  BatchVariantDraft
 } from "@/lib/batch-launch-types";
 
 const selectClass =
@@ -109,11 +112,13 @@ async function jsonRequest<T>(url: string, init?: RequestInit): Promise<T> {
 export function BatchLaunchForm({
   clientId,
   folderId,
-  initialJob
+  initialJob,
+  variantDraft
 }: {
   clientId: string;
   folderId: string;
   initialJob?: BatchLaunchJob;
+  variantDraft?: BatchVariantDraft;
 }) {
   const t = useTranslations("batchLaunch");
   const uploads = useTranslations("batchUploads");
@@ -138,7 +143,9 @@ export function BatchLaunchForm({
   const optionsAccountId = accountContext?.metaConfigured ? accountContext.accountId : "";
   const optionsLoading = Boolean(optionsAccountId && optionsState?.accountId !== optionsAccountId);
   const optionsError = optionsState?.accountId === optionsAccountId ? optionsState?.error : undefined;
-  const [accountId, setAccountId] = useState(initialJob?.accountId ?? "");
+  const [accountId, setAccountId] = useState(initialJob?.accountId ?? variantDraft?.accountId ?? "");
+  const [variantLabel, setVariantLabel] = useState("");
+  const requestId = useRef<string | null>(variantDraft?.requestId ?? null);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -229,11 +236,11 @@ export function BatchLaunchForm({
     )
       .then((data) => {
         if (controller.signal.aborted) return;
-        setContext(data);
+        setContext(variantDraft ? { ...data, templates: [variantDraft.template, ...data.templates.filter((item) => item.id !== variantDraft.templateId)] } : data);
         setRetrySource(null);
         setName(batchAdsetName(data.folder.name));
-        setCampaignId("");
-        setTemplateId("");
+        setCampaignId(variantDraft?.campaignId ?? "");
+        setTemplateId(variantDraft?.templateId ?? "");
         setCopyRequest(null);
         setTemplateCopy(null);
         setCopySourceId("");
@@ -243,20 +250,20 @@ export function BatchLaunchForm({
         setConfirmActivation(false);
         setPresetId("");
         setPresetName("");
-        setDailyBudget("");
-        setCountries([]);
-        setCustomLocales([]);
+        setDailyBudget(variantDraft?.settings.dailyBudget ?? "");
+        setCountries(variantDraft?.settings.countries ?? []);
+        setCustomLocales(variantDraft?.settings.locales ?? []);
         setLocaleTemplateId("");
         setLocaleNameError(false);
         setLanguageSearch("");
         setLanguageOptions([]);
         setLanguageError("");
-        setCopy(copyFields(data.suggestions[0] ?? emptyCopy));
-        setSuggestionId(data.suggestions[0]?.id ?? "");
+        setCopy(copyFields(variantDraft?.copy ?? data.suggestions[0] ?? emptyCopy));
+        setSuggestionId(variantDraft ? "" : data.suggestions[0]?.id ?? "");
         setJob(
           initialJob?.accountId === data.accountId
             ? initialJob
-            : (data.recentJobs.find((item) => !["completed", "cancelled"].includes(item.status)) ??
+            : variantDraft ? null : (data.recentJobs.find((item) => !["completed", "cancelled"].includes(item.status)) ??
                 data.recentJobs[0] ??
                 null)
         );
@@ -268,7 +275,7 @@ export function BatchLaunchForm({
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [endpoint, folderId, accountId, revision, initialJob, t]);
+  }, [endpoint, folderId, accountId, revision, initialJob, variantDraft, t]);
 
   useEffect(() => {
     if (!copyRequest || copyRequest.accountId !== accountContext?.accountId) return;
@@ -306,7 +313,7 @@ export function BatchLaunchForm({
       .then((data) => {
         if (controller.signal.aborted) return;
         setMediaState({ folderId, data });
-        setGroups(data.groups);
+        setGroups(variantDraft ? restoreBatchVariantGroups(variantDraft.groups, data.files) : data.groups);
         setReviewedMatching("");
       })
       .catch((failure) => {
@@ -314,7 +321,7 @@ export function BatchLaunchForm({
           setMediaState({ folderId, error: failure instanceof Error ? failure.message : t("loadError") });
       });
     return () => controller.abort();
-  }, [endpoint, folderId, mediaRevision, t]);
+  }, [endpoint, folderId, mediaRevision, variantDraft, t]);
 
   useEffect(() => {
     if (!optionsAccountId) return;
@@ -326,7 +333,9 @@ export function BatchLaunchForm({
       .then((data) => {
         if (controller.signal.aborted) return;
         // Refresh picker data only, never overwrite the user's copy, settings or media assignments.
-        setContext((current) => (current?.accountId === optionsAccountId ? { ...current, ...data } : current));
+        setContext((current) => (current?.accountId === optionsAccountId ? { ...current, ...data,
+          templates: variantDraft ? [variantDraft.template, ...data.templates.filter((item) => item.id !== variantDraft.templateId)] : data.templates
+        } : current));
         setOptionsState({ accountId: optionsAccountId });
       })
       .catch((failure) => {
@@ -337,7 +346,7 @@ export function BatchLaunchForm({
           });
       });
     return () => controller.abort();
-  }, [endpoint, optionsAccountId, optionsRevision, t]);
+  }, [endpoint, optionsAccountId, optionsRevision, variantDraft, t]);
 
   useEffect(() => {
     if (!optionsAccountId) return;
@@ -659,11 +668,14 @@ export function BatchLaunchForm({
     setSaving(true);
     setConfirmActivation(false);
     setError(null);
+    const sourceJobId = retrySource?.sourceJobId ?? variantDraft?.sourceJobId;
+    if (sourceJobId) requestId.current ??= crypto.randomUUID();
     try {
       const result = await jsonRequest<{ job: BatchLaunchJob }>(`${endpoint}/launch`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(sourceJobId ? { sourceJobId, requestId: requestId.current, variantLabel } : {}),
           activate,
           activationBudget:
             activate && campaign
@@ -680,6 +692,9 @@ export function BatchLaunchForm({
         })
       });
       setJob(result.job);
+      const url = new URL(window.location.href);
+      url.searchParams.set("jobId", result.job.id);
+      window.history.replaceState(window.history.state, "", url);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : t("createError"));
     } finally {
@@ -693,6 +708,12 @@ export function BatchLaunchForm({
     // A history deep link must not pin a later reload to the cancelled attempt.
     const url = new URL(window.location.href);
     url.searchParams.delete("jobId");
+    if (job.sourceJobId) {
+      requestId.current = crypto.randomUUID();
+      url.searchParams.set("sourceJobId", job.sourceJobId);
+      url.searchParams.set("requestId", requestId.current);
+      setVariantLabel(job.variantLabel ?? "");
+    }
     window.history.replaceState(window.history.state, "", url);
     setRetrySource(job);
     setJob(null);
@@ -726,7 +747,7 @@ export function BatchLaunchForm({
             <ArrowLeft className="h-4 w-4" />
             Batch Check
           </Link>
-          <h2 className="font-heading text-3xl">{t("title")}</h2>
+          <h2 className="font-heading text-3xl">{variantDraft && !job ? t("variantTitle") : t("title")}</h2>
           <p className="mt-1 break-words text-sm text-muted-foreground">{context?.folder.name ?? ""}</p>
         </div>
         <Badge variant="outline">
@@ -779,7 +800,7 @@ export function BatchLaunchForm({
                 setError(null);
                 setAccountId(event.target.value);
               }}
-              disabled={saving}
+              disabled={saving || Boolean(variantDraft)}
             >
               {context.accounts.map((item) => (
                 <option key={item.id} value={item.id}>
@@ -885,17 +906,11 @@ export function BatchLaunchForm({
                   </Link>
                 </Button>
                 {job.status === "completed" ? (
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setJob(null);
-                      setCampaignId("");
-                      setTemplateId("");
-                      setActivate(false);
-                    }}
-                  >
-                    <Plus className="mr-2 h-4 w-4" />
-                    {t("anotherCampaign")}
+                  <Button asChild variant="outline">
+                    <Link href={`/clients/${clientId}/batches/create?${new URLSearchParams({ folderId, sourceJobId: job.id })}`}>
+                      <Copy className="mr-2 h-4 w-4" />
+                      {t("createVariant")}
+                    </Link>
                   </Button>
                 ) : null}
               </div>
@@ -908,6 +923,19 @@ export function BatchLaunchForm({
               disabled={locked}
               className="min-w-0 space-y-6 disabled:opacity-60"
             >
+              {variantDraft ? (
+                <div className="grid gap-4 border-b border-border pb-5 sm:grid-cols-2">
+                  <div className="min-w-0"><p className="text-sm text-muted-foreground">{t("variantSource")}</p>
+                    <Link className="mt-1 block break-words text-sm font-medium text-primary" href={`/clients/${clientId}/batches/create?${new URLSearchParams({ folderId, jobId: variantDraft.sourceJobId })}`}>{variantDraft.sourceName}</Link>
+                  </div>
+                  <Field label={t("variantLabel")} id="variant-label">
+                    <Input id="variant-label" value={variantLabel} maxLength={80} onChange={(event) => setVariantLabel(event.target.value)} />
+                  </Field>
+                </div>
+              ) : null}
+              {variantDraft && media && variantDraft.files.some((file) => !media.files.some((current) => current.id === file.id && current.modifiedTime === file.modifiedTime)) ? (
+                <Alert variant="warning"><AlertDescription>{t("variantMediaChanged")}</AlertDescription></Alert>
+              ) : null}
               {retrySource ? (
                 <Alert variant="warning">
                   <AlertDescription>
@@ -956,7 +984,7 @@ export function BatchLaunchForm({
               ) : null}
               <section className="grid min-w-0 gap-4 border-b border-border pb-6 md:grid-cols-2">
                 <Field label={t("adsetName")} id="launch-name">
-                  <Input id="launch-name" value={name} readOnly />
+                  <Input id="launch-name" value={variantDraft ? batchVariantName(name, variantDraft.nextVersion, variantLabel) : name} readOnly />
                 </Field>
                 <Field label={t("campaign")} id="launch-campaign">
                   <div className="flex min-w-0 items-center gap-2">

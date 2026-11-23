@@ -55,6 +55,7 @@ function listen(server) {
 async function main() {
   await mkdir(output, { recursive: true });
   let snapshotReads = 0;
+  let versions = [];
   // All data and authentication are isolated fixtures; no production credentials or providers are used.
   const mock = http.createServer((req, res) => {
     const url = new URL(req.url, "http://fixture");
@@ -87,6 +88,7 @@ async function main() {
       rows = checks;
     }
     if (table === "meta_ad_sets") rows = adsets;
+    if (table === "get_batch_launch_versions") rows = versions;
     res.setHeader("Content-Type", "application/json");
     res.end(
       JSON.stringify(
@@ -309,6 +311,30 @@ async function main() {
       await page.screenshot({ path: path.join(output, `search-${width}.png`) });
       await search.fill("");
       await waitForCount(6);
+    }
+    versions = [
+      { id: "variant-2", folder_id: "drive-5", account_id: "account", account_name: "Blytz", meta_account_id: "act_111", campaign_id: "789", campaign_name: "Sales Retargeting", name: "101 - BP Neue Claims - V2 - Neue Landingpage", variant_number: 2, source_job_id: "variant-1", variant_label: "Neue Landingpage", upload_status: "completed", created_at: now, error: null, meta_adset_id: "2002", adset_id: "version-adset-2", meta_status: "PAUSED", effective_status: "PAUSED", start_time: null, step: "done", file_count: 2, files_done: 2, ad_count: 5, ads_done: 5 },
+      { id: "variant-1", folder_id: "drive-5", account_id: "account", account_name: "Blytz", meta_account_id: "act_111", campaign_id: "789", campaign_name: "Sales", name: "101 - BP Neue Claims", variant_number: 1, source_job_id: null, variant_label: null, upload_status: "completed", created_at: "2026-11-01T10:00:00Z", error: null, meta_adset_id: "2001", adset_id: "version-adset-1", meta_status: "ACTIVE", effective_status: "ACTIVE", start_time: null, step: "done", file_count: 2, files_done: 2, ad_count: 1, ads_done: 1 }
+    ];
+    await page.reload({ waitUntil: "networkidle" });
+    await search.fill("Neue Landingpage");
+    await waitForCount(1);
+    assert.equal(await rows.locator("td:nth-child(4)").innerText(), "Geschaltet", "Paused new version cannot hide the live original");
+    const newVariant = rows.getByRole("link", { name: "Neue Variante", exact: true });
+    assert((await newVariant.getAttribute("href")).includes("sourceJobId=variant-2"));
+    await page.getByRole("button", { name: "2 Versionen", exact: true }).click();
+    const versionTable = page.getByRole("table", { name: "Versionen", exact: true });
+    assert.equal(await versionTable.locator("tbody tr").count(), 2);
+    assert.equal(await versionTable.getByRole("link", { name: "Neue Variante", exact: true }).count(), 2);
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((mode) => document.documentElement.classList.toggle("dark", mode === "dark"), theme);
+      for (const width of [1920, 1440, 390]) {
+        await page.setViewportSize({ width, height: 1000 });
+        await versionTable.scrollIntoViewIfNeeded();
+        await page.locator("#batch-check-results").evaluate((element) => { element.scrollLeft = 0; element.querySelectorAll("div").forEach((child) => { child.scrollLeft = 0; }); });
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `Version list overflow at ${width}`);
+        await page.screenshot({ path: path.join(output, `versions-${theme}-${width}.png`), animations: "disabled" });
+      }
     }
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ passed: true, snapshotReads, searchRequests, statusRequests, screenshots: output }));

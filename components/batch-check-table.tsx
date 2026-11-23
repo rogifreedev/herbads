@@ -1,15 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { memo, useDeferredValue, useMemo, useRef, useState } from "react";
-import { CalendarClock, ExternalLink, Loader2, Search, UploadCloud, X } from "lucide-react";
+import { Fragment, memo, useDeferredValue, useMemo, useRef, useState } from "react";
+import { CalendarClock, ChevronDown, ChevronRight, Copy, ExternalLink, Eye, Loader2, Search, UploadCloud, X } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { filterBatchCheckRows, indexBatchCheckRows, type BatchCheckEntry } from "@/lib/batch-check-list";
 import type { BatchOverviewItem } from "@/lib/batches";
+import type { BatchLaunchVersion } from "@/lib/batch-launch-types";
 import { formatNumber } from "@/lib/format";
 
 function formatBatchDate(value: string | null, formatter: Intl.DateTimeFormat) {
@@ -96,6 +98,7 @@ const BatchResults = memo(function BatchResults({
 }) {
   const t = useTranslations("batches");
   const tLaunch = useTranslations("batchLaunch");
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const locale = useLocale();
   const dateTime = useMemo(
     () =>
@@ -145,8 +148,13 @@ const BatchResults = memo(function BatchResults({
         ) : (
           entries.map(({ row, number }) => {
             const matchLabel = row.match ? `Ad Set: ${row.match.name}` : "";
+            const rowKey = `${row.sourceFolderId ?? "root"}-${row.id}`;
+            const versions = row.versions ?? [];
+            const source = versions.find((version) => version.uploadStatus === "completed" && version.metaAdsetId);
+            const open = expanded.has(rowKey);
             return (
-              <TableRow key={`${row.sourceFolderId ?? "root"}-${row.id}`} className="align-top">
+              <Fragment key={rowKey}>
+              <TableRow className="align-top">
                 <TableCell className="w-16 whitespace-nowrap tabular-nums text-muted-foreground">{number}</TableCell>
                 <TableCell>
                   <Badge variant="outline">{row.sourceFolderLabel ?? t("driveFolderFallback")}</Badge>
@@ -155,6 +163,14 @@ const BatchResults = memo(function BatchResults({
                   <p className="line-clamp-2 min-w-[260px] font-medium text-white">{row.name}</p>
                   {row.path !== row.name ? <p className="mt-1 line-clamp-1 text-xs text-white/45">{row.path}</p> : null}
                   <p className="mt-1 font-mono text-xs text-white/40">{row.id}</p>
+                  {versions.length ? (
+                    <Button type="button" variant="ghost" size="sm" className="mt-2 h-8 px-1 text-primary"
+                      aria-expanded={open} aria-controls={`versions-${rowKey}`}
+                      onClick={() => setExpanded((current) => { const next = new Set(current); if (open) next.delete(rowKey); else next.add(rowKey); return next; })}>
+                      {open ? <ChevronDown className="mr-1 h-4 w-4" /> : <ChevronRight className="mr-1 h-4 w-4" />}
+                      {t("versionCount", { count: versions.length })}
+                    </Button>
+                  ) : null}
                 </TableCell>
                 <TableCell>
                   <Badge variant={variants[row.status]}>{statusLabels[row.status]}</Badge>
@@ -201,7 +217,13 @@ const BatchResults = memo(function BatchResults({
                   )}
                 </TableCell>
                 <TableCell>
-                  {row.status === "missing" ? (
+                  {source ? (
+                    <Button asChild variant="outline" size="sm">
+                      <Link href={`/clients/${clientId}/batches/create?${new URLSearchParams({ folderId: row.id, sourceJobId: source.id })}`}>
+                        <Copy className="mr-2 h-4 w-4" />{tLaunch("createVariant")}
+                      </Link>
+                    </Button>
+                  ) : row.status === "missing" && !versions.length ? (
                     <Button asChild variant="outline" size="sm">
                       <Link href={`/clients/${clientId}/batches/create?folderId=${encodeURIComponent(row.id)}`}>
                         <UploadCloud className="mr-2 h-4 w-4" />
@@ -211,6 +233,12 @@ const BatchResults = memo(function BatchResults({
                   ) : null}
                 </TableCell>
               </TableRow>
+              {open ? <TableRow className="hover:bg-transparent"><TableCell colSpan={9} className="bg-muted/30 p-0">
+                <div id={`versions-${rowKey}`} className="px-4 py-3">
+                  <BatchVersions versions={versions} clientId={clientId} dateTime={scheduleDateTime} />
+                </div>
+              </TableCell></TableRow> : null}
+              </Fragment>
             );
           })
         )}
@@ -218,3 +246,44 @@ const BatchResults = memo(function BatchResults({
     </Table>
   );
 });
+
+function BatchVersions({ versions, clientId, dateTime }: { versions: BatchLaunchVersion[]; clientId: string; dateTime: Intl.DateTimeFormat }) {
+  const t = useTranslations("batches");
+  const launch = useTranslations("batchLaunch");
+  const uploads = useTranslations("batchUploads");
+  const statusLabels = { live: t("statusLive"), scheduled: t("statusScheduled"), found: t("statusFoundInactive") };
+  return <Table aria-label={t("versions")} className="min-w-[800px]">
+    <TableHeader><TableRow>
+      <TableHead>{t("versions")}</TableHead><TableHead>{launch("account")} / {launch("campaign")}</TableHead>
+      <TableHead>{uploads("status")}</TableHead><TableHead>{uploads("progress")}</TableHead><TableHead className="text-right">{uploads("actions")}</TableHead>
+    </TableRow></TableHeader>
+    <TableBody>{versions.map((version) => {
+      const params = new URLSearchParams({ folderId: version.folderId, jobId: version.id });
+      const state = version.uploadStatus === "completed" ? version.metaStatus : null;
+      const progress = version.fileCount + version.adCount;
+      const progressText = launch("progress", { ads: version.adsDone, total: version.adCount, files: version.filesDone, fileTotal: version.fileCount });
+      return <TableRow key={version.id} className="align-top">
+        <TableCell className="max-w-sm"><div className="flex items-start gap-2"><Badge variant="outline">V{version.variantNumber}</Badge>
+          <Link className="break-words font-medium text-foreground hover:text-primary" href={`/clients/${clientId}/batches/create?${params}`}>{version.name}</Link></div>
+          <time className="mt-1 block text-xs text-muted-foreground" dateTime={version.createdAt}>{formatBatchDate(version.createdAt, dateTime)}</time>
+        </TableCell>
+        <TableCell className="max-w-xs break-words"><p>{version.accountName}</p><p className="mt-1 text-xs text-muted-foreground">{version.campaignName}</p></TableCell>
+        <TableCell className="max-w-sm"><Badge variant={state === "live" ? "success" : ["failed", "review", "cancelled"].includes(version.uploadStatus) ? "warning" : "secondary"}>
+          {state ? statusLabels[state] : version.uploadStatus === "completed" ? uploads("completed") : launch(`status.${version.uploadStatus}`)}
+        </Badge>
+          {state === "scheduled" && version.startTime ? <p className="mt-1 text-xs text-muted-foreground">{t("scheduledStart", { date: formatBatchDate(version.startTime, dateTime) })}</p> : null}
+          {version.error ? <p className="mt-2 break-words text-xs text-amber-700 dark:text-amber-200">{version.error}</p> : null}
+        </TableCell>
+        <TableCell className="min-w-52"><p className="text-xs text-muted-foreground">{progressText}</p>
+          <Progress className="mt-2 h-1.5" max={progress} value={version.filesDone + version.adsDone}
+            active={version.uploadStatus === "running"} label={uploads("progress")} valueText={progressText} />
+        </TableCell>
+        <TableCell><div className="flex justify-end gap-1">
+          <Button asChild variant="ghost" size="icon"><Link href={`/clients/${clientId}/batches/create?${params}`} title={uploads("details")} aria-label={uploads("details")}><Eye className="h-4 w-4" /></Link></Button>
+          {version.metaAdsetId ? <Button asChild variant="ghost" size="icon"><Link target="_blank" rel="noopener noreferrer" href={`https://adsmanager.facebook.com/adsmanager/manage/adsets?${new URLSearchParams({ act: version.metaAccountId.replace(/^act_/, ""), selected_adset_ids: version.metaAdsetId })}`} title={launch("openMeta")} aria-label={launch("openMeta")}><ExternalLink className="h-4 w-4" /></Link></Button> : null}
+          {version.uploadStatus === "completed" && version.metaAdsetId ? <Button asChild variant="ghost" size="icon"><Link href={`/clients/${clientId}/batches/create?${new URLSearchParams({ folderId: version.folderId, sourceJobId: version.id })}`} title={launch("createVariant")} aria-label={launch("createVariant")}><Copy className="h-4 w-4" /></Link></Button> : null}
+        </div></TableCell>
+      </TableRow>;
+    })}</TableBody>
+  </Table>;
+}

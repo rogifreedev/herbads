@@ -14,6 +14,11 @@
     "cancelNotice": "I passaggi successivi saranno fermati. Un passaggio Meta già avviato potrebbe completarsi. Gli oggetti creati non vengono eliminati e le inserzioni attive non vengono sospese. Il caricamento non potrà essere ripreso."
   },
   "batchLaunch": {
+    "createVariant": "Nuova variante",
+    "variantTitle": "Crea una nuova variante del batch",
+    "variantSource": "Modello",
+    "variantLabel": "Nome aggiuntivo della versione (facoltativo)",
+    "variantMediaChanged": "Alcuni file del modello sono stati modificati o rimossi da Drive. Verificare gli abbinamenti prima della creazione.",
     "retryCancelled": "Correggi impostazioni e crea di nuovo",
     "retryCancelledNotice": "Il vecchio caricamento resta annullato. Un nuovo tentativo crea un nuovo gruppo di inserzioni; gli oggetti Meta esistenti non vengono eliminati o attivati. Verifica la selezione Facebook/Instagram e l'abbinamento dei contenuti.",
     "retryCancelledBlocked": "Sono già state create inserzioni oppure un passaggio Meta è ancora incerto. Verifica gli oggetti esistenti in Meta; un nuovo tentativo è bloccato per evitare duplicati.",
@@ -397,6 +402,8 @@
     "noStablePatterns": "Ancora nessun pattern stabile trovato. Servono più creative con spend e idealmente analisi AI salvate."
   },
   "batches": {
+    "versions": "Versioni",
+    "versionCount": "{count, plural, one {# versione} other {# versioni}}",
     "subtitle": "Snapshot batch salvato da Supabase. Drive viene verificato solo una volta al giorno via cron o manualmente.",
     "noFolderTitle": "Nessuna cartella batch collegata",
     "noFolderDescription": "Salva prima almeno una cartella root di Google Drive per le sottocartelle dei batch.",

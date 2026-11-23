@@ -108,6 +108,9 @@ export type BatchLaunchOptions = Pick<BatchLaunchAccountContext, "campaigns" | "
 export type BatchLaunchContext = BatchLaunchAccountContext & BatchLaunchMedia;
 
 export type BatchLaunchInput = {
+  sourceJobId?: string;
+  requestId?: string;
+  variantLabel?: string;
   activate?: boolean;
   activationBudget?: Pick<BatchCampaign, "dailyBudget" | "lifetimeBudget">;
   accountId: string;
@@ -145,7 +148,10 @@ export type BatchLaunchState = {
 };
 
 export type BatchLaunchJob = {
-  retryDraft?: Pick<BatchLaunchInput, "campaignId" | "templateId" | "settings" | "copy">;
+  retryDraft?: Pick<BatchLaunchInput, "campaignId" | "templateId" | "settings" | "copy" | "sourceJobId" | "variantLabel">;
+  variantNumber?: number;
+  variantLabel?: string | null;
+  sourceJobId?: string | null;
   queueEnabled?: boolean;
   controlStatus?: "run" | "pause" | "cancel";
   activate: boolean;
@@ -163,6 +169,43 @@ export type BatchLaunchJob = {
   updatedAt: string;
   retryAfter?: string | null;
   retryCount?: number;
+};
+
+export type BatchVariantDraft = Pick<BatchLaunchInput, "accountId" | "folderId" | "campaignId" | "templateId" | "settings" | "copy" | "groups"> & {
+  sourceJobId: string;
+  sourceName: string;
+  requestId: string;
+  nextVersion: number;
+  files: BatchMediaFile[];
+  template: BatchTemplate;
+};
+
+export type BatchLaunchVersion = {
+  configuredStatus: string | null;
+  effectiveStatus: string | null;
+  id: string;
+  folderId: string;
+  accountId: string;
+  accountName: string;
+  metaAccountId: string;
+  campaignId: string;
+  campaignName: string;
+  name: string;
+  variantNumber: number;
+  variantLabel: string | null;
+  sourceJobId: string | null;
+  uploadStatus: BatchLaunchJob["status"];
+  createdAt: string;
+  error: string | null;
+  metaAdsetId: string | null;
+  adsetId: string | null;
+  metaStatus: "live" | "scheduled" | "found" | null;
+  startTime: string | null;
+  step: string;
+  fileCount: number;
+  filesDone: number;
+  adCount: number;
+  adsDone: number;
 };
 
 export type BatchUploadItem = {

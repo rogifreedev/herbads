@@ -9,6 +9,7 @@ vi.mock("@/lib/cache-tags", () => ({ BATCH_CACHE_TAGS: ["batches"], revalidateCa
 type Row = Record<string, unknown>;
 type Operation = { table: string; values?: Row; filters: Array<[string, unknown]>; range?: [number, number] };
 let tables: Record<string, Row[]>;
+let versions: Row[];
 let operations: Operation[];
 let failTable: string | null;
 
@@ -39,6 +40,7 @@ beforeEach(() => {
   vi.stubEnv("META_SYSTEM_USER_ACCESS_TOKEN", "test-token");
   failTable = null;
   operations = [];
+  versions = [];
   tables = {
     meta_ad_sets: [adset()], batch_folder_checks: [match()],
     batch_settings: [{ id: "settings", client_id: "client" }], batch_drive_folders: []
@@ -48,6 +50,10 @@ beforeEach(() => {
     return Object.fromEntries(ids.map((id) => [id, { id, status: "ACTIVE", effective_status: "ACTIVE" }]));
   });
   mocks.database.mockReturnValue({
+    rpc(_name: string, args: { p_client_id: string }) {
+      const query = { order: () => query, range: async (start: number, end: number) => ({ data: versions.filter((row) => row.client_id === args.p_client_id).slice(start, end + 1), error: null }) };
+      return query;
+    },
     from(table: string) {
       const operation: Operation = { table, filters: [] };
       let single = false;
@@ -79,6 +85,14 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe("batch effective status", () => {
+  it("refreshes every linked version, including an original no longer in the name-match snapshot", async () => {
+    tables.meta_ad_sets.push(adset(2));
+    versions = [{ id: "version", client_id: "client", adset_id: "adset-2" }];
+    const { refreshBatchMetaStatuses } = await import("@/lib/batch-status");
+    const result = await refreshBatchMetaStatuses("client");
+    expect(result).toMatchObject({ checked: 2, unavailable: 0, changed: true });
+    expect(tables.meta_ad_sets.every((row) => row.status === "ACTIVE")).toBe(true);
+  });
   it.each([
     ["ACTIVE", "ACTIVE", "2026-11-21T10:00:00Z", null, "scheduled"],
     ["ACTIVE", "PENDING_REVIEW", "2026-11-21T10:00:00Z", null, "scheduled"],

@@ -7,12 +7,15 @@ const mocks = vi.hoisted(() => ({
   existing: vi.fn(),
   identities: vi.fn(),
   options: vi.fn(),
-  leadForm: vi.fn()
+  leadForm: vi.fn(),
+  rpc: vi.fn()
 }));
 let storedCurrency: string | null;
 let storedCampaignStatus: string;
 let storedCampaignAvailable: boolean;
 let storedTemplate: typeof template | null;
+let variantSource: BatchLaunchJobRow | null;
+let requestJob: BatchLaunchJobRow | null;
 vi.mock("@/lib/meta/batch-identities", () => ({ getLiveBatchIdentities: mocks.identities }));
 vi.mock("@/lib/supabase/service-role", () => ({ createSupabaseServiceRoleClient: mocks.database }));
 vi.mock("@/lib/batch-launch-drive", () => ({ listBatchMedia: mocks.media }));
@@ -22,7 +25,7 @@ vi.mock("@/lib/meta/batch-launch", async (original) => ({
   getLiveBatchOptions: mocks.options,
   metaLaunchRequest: mocks.meta
 }));
-import { createBatchLaunch, saveLaunchPreset, mapLaunchJob, type BatchLaunchJobRow } from "@/lib/batch-launch";
+import { createBatchLaunch, getBatchVariantDraft, saveLaunchPreset, mapLaunchJob, type BatchLaunchJobRow } from "@/lib/batch-launch";
 import { campaign, feed, story, launchInput, template } from "./batch-launch-fixtures";
 
 beforeEach(() => {
@@ -31,6 +34,8 @@ beforeEach(() => {
   storedCampaignStatus = "ACTIVE";
   storedCampaignAvailable = true;
   storedTemplate = structuredClone(template);
+  variantSource = null;
+  requestJob = null;
   vi.clearAllMocks();
   mocks.insert.mockReset();
   mocks.existing.mockReset();
@@ -53,14 +58,17 @@ beforeEach(() => {
     return { success: true };
   });
   mocks.database.mockReturnValue({
+    rpc: mocks.rpc,
     from(table: string) {
       let inserted: Partial<BatchLaunchJobRow> = {};
+      let selection = "";
       const query = {
         update(value: { currency: string }) {
           if (table === "meta_ad_accounts") storedCurrency = value.currency;
           return query;
         },
-        select() {
+        select(value: string) {
+          selection = value;
           return query;
         },
         eq() {
@@ -93,12 +101,12 @@ beforeEach(() => {
           mocks.insert(value);
           return query;
         },
-        maybeSingle: async () => ({ data: { drive_folder_id: "folder", name: "01_Batch" }, error: null }),
+        maybeSingle: async () => ({ data: table === "batch_launch_jobs" ? selection === "variant_number" ? { variant_number: 2 } : requestJob : { drive_folder_id: "folder", name: "01_Batch" }, error: null }),
         single: async () => ({
           data:
             table === "meta_ad_accounts"
               ? { id: "account", client_id: "client", meta_account_id: "act_111", currency: storedCurrency }
-              : { ...inserted, id: "job", status: "pending", state: {}, updated_at: new Date().toISOString() },
+              : variantSource && !Object.keys(inserted).length ? variantSource : { ...inserted, id: "job", status: "pending", state: {}, updated_at: new Date().toISOString() },
           error: table === "batch_launch_jobs" ? (mocks.insert.mock.results.at(-1)?.value ?? null) : null
         })
       };
@@ -301,4 +309,65 @@ describe("batch creation defaults", () => {
       expect(mocks.meta).not.toHaveBeenCalled();
     }
   );
+});
+
+describe("intentional batch variants", () => {
+  const sourceId = "00000000-0000-4000-8000-000000000001";
+  const requestId = "00000000-0000-4000-8000-000000000002";
+  const input = () => ({ ...launchInput, templateId: "100", sourceJobId: sourceId, requestId, variantLabel: "Neue Landingpage" });
+  beforeEach(() => {
+    variantSource = {
+      id: sourceId, client_id: "client", ad_account_id: "account", drive_folder_id: "folder", meta_campaign_id: campaign.id,
+      name: "01_Batch", status: "completed", updated_at: "2026-11-20T10:00:00Z", error: null, lease_token: null, lease_until: null,
+      state: { step: "done", adsetId: "100", activated: true, media: { feed: { imageHash: "original" } }, ads: { first: { adId: "200" } } },
+      payload: { input: { ...launchInput, activate: true }, files: [feed], metaAccountId: "act_111", campaign, adsetPayload: { ...template, daily_budget: "1500" } }
+    };
+    mocks.rpc.mockImplementation((_name, args) => ({ single: async () => ({ data: {
+      ...variantSource, id: "variant", name: "01_Batch - V2 - Neue Landingpage", status: "pending", variant_number: 2,
+      source_job_id: sourceId, request_id: requestId, variant_label: args.p_label, payload: args.p_payload,
+      state: { media: {}, ads: {}, step: "validation", validated: false }
+    }, error: null }) }));
+  });
+  it("copies saved fields without inheriting activation or remote upload state", async () => {
+    const draft = await getBatchVariantDraft("client", "folder", sourceId, requestId);
+    expect(draft).toMatchObject({ sourceJobId: sourceId, requestId, nextVersion: 3, templateId: "100", settings: launchInput.settings, copy: launchInput.copy });
+    expect(draft).not.toHaveProperty("activate");
+    expect(draft).not.toHaveProperty("state");
+    expect(draft.template.raw.daily_budget).toBe("1500");
+  });
+  it("creates a fresh paused Adset via the atomic version allocator and keeps edited copy", async () => {
+    const snapshot = structuredClone(variantSource);
+    const job = await createBatchLaunch("client", { ...input(), copy: { ...launchInput.copy, landingUrl: "https://example.com/new", descriptions: ["One", "Two"] } });
+    expect(job).toMatchObject({ id: "variant", variantNumber: 2, sourceJobId: sourceId, activate: false, status: "pending" });
+    const args = mocks.rpc.mock.calls[0][1];
+    expect(args).toMatchObject({ p_client_id: "client", p_source_job_id: sourceId, p_request_id: requestId, p_base_name: "01_Batch" });
+    expect(args.p_payload.adsetPayload.status).toBe("PAUSED");
+    expect(args.p_payload.input.copy.landingUrl).toBe("https://example.com/new");
+    expect(args.p_payload.sourceGroups).toEqual(launchInput.groups);
+    expect(variantSource).toEqual(snapshot);
+    expect(mocks.insert).not.toHaveBeenCalled();
+    expect(mocks.meta).not.toHaveBeenCalled();
+  });
+  it("returns an existing request before downloading or submitting anything again", async () => {
+    requestJob = { ...variantSource!, id: "existing", source_job_id: sourceId, request_id: requestId, variant_number: 2 };
+    expect((await createBatchLaunch("client", input())).id).toBe("existing");
+    expect(mocks.media).not.toHaveBeenCalled();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+  it("rejects reusing a request for another campaign", async () => {
+    requestJob = { ...variantSource!, source_job_id: sourceId, meta_campaign_id: "999" };
+    await expect(createBatchLaunch("client", input())).rejects.toThrow(/anderen Variante/);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+  it.each(["running", "cancelled", "failed", "review"] as const)("rejects a %s source", async (status) => {
+    variantSource!.status = status;
+    await expect(createBatchLaunch("client", input())).rejects.toThrow(/abgeschlossene/);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+  it("rejects a different folder, account or still-leased source", async () => {
+    await expect(createBatchLaunch("client", { ...input(), folderId: "other" })).rejects.toThrow(/dieses Batches/);
+    await expect(createBatchLaunch("client", { ...input(), accountId: "other" })).rejects.toThrow(/Werbekontos/);
+    variantSource!.lease_token = requestId;
+    await expect(createBatchLaunch("client", input())).rejects.toThrow(/abgeschlossene/);
+  });
 });

@@ -125,10 +125,29 @@ function listen(server) {
 
 async function main() {
   await mkdir(output, { recursive: true });
+  const sourceId = "00000000-0000-4000-8000-000000000001";
+  const source = {
+    id: sourceId, client_id: "test-client", ad_account_id: "account-a", drive_folder_id: "folder", meta_campaign_id: "789",
+    name: "Batch 01 - Herbstkampagne", status: "completed", variant_number: 1, lease_token: null, lease_until: null,
+    updated_at: "2026-11-23T10:00:00Z", error: null, state: { adsetId: "100", step: "done", media: {}, ads: {}, activated: true },
+    payload: { input: { accountId: "account-a", folderId: "folder", campaignId: "789", templateId: "9789", activate: true,
+      settings: { dailyBudget: "83", countries: ["DE", "AT"], locales: [{ id: 5, name: "Deutsch" }] },
+      copy: variantCopy, groups: initialGroups }, files, metaAccountId: "act_111", campaign: fixture().campaigns[0],
+      adsetPayload: fixture().templates[0].raw }
+  };
+  let persistedVariant = null;
   // Isolated Supabase and browser API fixtures: this test cannot create real Meta objects.
   const mock = http.createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
     if (req.url.startsWith("/rest/v1/user_preferences")) return res.end(JSON.stringify([{ theme: process.env.SMOKE_THEME ?? "light" }]));
+    const url = new URL(req.url, "http://fixture");
+    if (url.pathname === "/rest/v1/batch_folder_checks") return res.end(JSON.stringify({ drive_folder_id: "folder", name: source.name }));
+    if (url.pathname === "/rest/v1/batch_launch_jobs") {
+      const row = url.searchParams.get("select") === "variant_number" ? { variant_number: 1 }
+        : url.searchParams.has("request_id") ? persistedVariant
+        : url.searchParams.get("id") === `eq.${sourceId}` ? source : persistedVariant;
+      return res.end(JSON.stringify(row));
+    }
     res.end(req.url.startsWith("/auth/") ? '{"user":null}' : "[]");
   });
   const mockPort = await listen(mock);
@@ -1338,6 +1357,59 @@ async function main() {
     await page.waitForTimeout(5200);
     assert(queueReadCount > readsBeforePolling, "Status polling continues without mutation requests");
     assert.equal(queueActionCount, 3, "Polling is read-only");
+    job = null;
+    holdJobUpdates = true;
+    visualFixture = false;
+    regionalFixture = false;
+    failCopy = false;
+    failOptions = false;
+    failMedia = false;
+    failIdentities = false;
+    emptyIdentities = false;
+    const beforeVariant = creationRequests;
+    await page.goto(`${url}&sourceJobId=${sourceId}`, { waitUntil: "networkidle" });
+    await page.getByRole("heading", { name: "Batch als neue Variante erstellen" }).waitFor();
+    const variantRequestId = new URL(page.url()).searchParams.get("requestId");
+    assert(variantRequestId, "Server assigns a stable request key before showing the form");
+    assert(await page.locator("#launch-account").isDisabled(), "A version retains the source account");
+    assert.equal(await page.locator("#launch-budget").inputValue(), "83");
+    assert.equal(await page.locator("#launch-text-5").inputValue(), variantCopy.primaryTexts[4]);
+    assert.equal(await page.locator("#launch-headline-5").inputValue(), variantCopy.headlines[4]);
+    assert.equal(await page.locator("#launch-description-5").inputValue(), variantCopy.descriptions[4]);
+    assert.equal(await page.getByRole("radio", { name: "Direkt aktivieren", exact: true }).isChecked(), false);
+    await page.locator("#variant-label").fill("Neue Landingpage");
+    assert.equal(await page.locator("#launch-name").inputValue(), `${source.name} - V2 - Neue Landingpage`);
+    await page.locator("#launch-landingUrl").fill("https://example.com/new-landing");
+    await page.locator("#launch-text-5").fill("Neuer Text 5");
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((mode) => document.documentElement.classList.toggle("dark", mode === "dark"), theme);
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 1000 });
+        await page.evaluate(() => window.scrollTo(0, 0));
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "Variant form has no page overflow");
+        await page.screenshot({ path: path.join(output, `variant-${theme}-${width}.png`), fullPage: true });
+      }
+    }
+    await page.getByRole("button", { name: "Mit pausiertem Adset erstellen", exact: true }).click();
+    await page.getByText("In Warteschlange", { exact: true }).waitFor();
+    assert.equal(creationRequests, beforeVariant + 1);
+    assert.equal(submitted.sourceJobId, sourceId);
+    assert.equal(submitted.requestId, variantRequestId);
+    assert.equal(submitted.activate, false);
+    assert.equal(submitted.copy.landingUrl, "https://example.com/new-landing");
+    assert.equal(submitted.copy.primaryTexts[4], "Neuer Text 5");
+    assert.deepEqual(submitted.settings.countries, ["DE", "AT"]);
+    assert.deepEqual(submitted.settings.locales.map((item) => item.id), [5]);
+    assert.equal(submitted.groups.length, 1, "Five descriptions are not five editable media groups");
+    assert.equal(submitted.groups[0].feedFileId, "feed");
+    assert.equal(submitted.groups[0].storyFileId, "story");
+    persistedVariant = { ...source, id: job.id, source_job_id: sourceId, request_id: variantRequestId, variant_number: 2,
+      name: `${source.name} - V2 - Neue Landingpage`, status: "pending", state: job.state,
+      payload: { ...source.payload, input: submitted } };
+    await page.goto(`${url}&sourceJobId=${sourceId}&requestId=${variantRequestId}`, { waitUntil: "networkidle" });
+    await page.getByText("In Warteschlange", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Mit pausiertem Adset erstellen", exact: true }).count(), 0);
+    assert.equal(creationRequests, beforeVariant + 1, "Reload returns the existing upload, never another variant");
     assert.deepEqual(errors, [], "Browser exceptions");
     console.log(
       "PASS description-variant totals and activation confirmation, cancelled retry, preserved settings, corrected identities, duplicate/activation protection, 5x3 copy variants, source selection, stale responses, recovery, languages, countries, progressive loading, matching, presets and favorites"

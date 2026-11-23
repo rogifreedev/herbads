@@ -46,7 +46,8 @@ export default async function BatchesPage({ params }: { params: Promise<{ client
         </Card>
       ) : (
         <>
-          {overview.items.some((item) => item.match?.id) ? <BatchStatusRefresh key={clientId} clientId={clientId} /> : null}
+          {overview.items.some((item) => item.match?.id || item.versions?.length) ? <BatchStatusRefresh key={clientId} clientId={clientId}
+            hasUploads={overview.items.some((item) => item.versions?.some((version) => ["pending", "running"].includes(version.uploadStatus)))} /> : null}
           {settings.lastCheckError ? (
             <Alert variant="warning">
               <AlertDescription>{settings.lastCheckError}</AlertDescription>

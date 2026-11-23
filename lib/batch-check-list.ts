@@ -26,7 +26,9 @@ export function indexBatchCheckRows(rows: BatchOverviewItem[]): BatchCheckEntry[
       row,
       number: index + 1,
       searchText: normalizeSearch(
-        [row.name, row.path, row.sourceFolderLabel, row.id, row.match?.name].filter(Boolean).join(" ")
+        [row.name, row.path, row.sourceFolderLabel, row.id, row.match?.name,
+          ...(row.versions ?? []).flatMap((version) => [version.name, version.variantLabel, version.accountName, version.campaignName])
+        ].filter(Boolean).join(" ")
       )
     }));
 }

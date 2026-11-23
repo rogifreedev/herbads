@@ -5,13 +5,19 @@ import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { Loader2 } from "lucide-react";
 
-export function BatchStatusRefresh({ clientId }: { clientId: string }) {
+export function BatchStatusRefresh({ clientId, hasUploads = false }: { clientId: string; hasUploads?: boolean }) {
   const router = useRouter();
   const t = useTranslations("batches");
   const locale = useLocale();
   const [checking, setChecking] = useState(true);
   const [failed, setFailed] = useState(false);
   const [checkedAt, setCheckedAt] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!hasUploads) return;
+    const interval = window.setInterval(() => { if (!document.hidden) router.refresh(); }, 15_000);
+    return () => window.clearInterval(interval);
+  }, [hasUploads, router]);
 
   useEffect(() => {
     let disposed = false;
