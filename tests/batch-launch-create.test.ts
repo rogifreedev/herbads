@@ -16,6 +16,8 @@ let storedCampaignStatus: string;
 let storedCampaignAvailable: boolean;
 let storedDailyBudget: number;
 let storedLifetimeBudget: number;
+let liveDailyBudget: number;
+let liveLifetimeBudget: number;
 let storedTemplate: typeof template | null;
 let variantSource: BatchLaunchJobRow | null;
 let requestJob: BatchLaunchJobRow | null;
@@ -40,6 +42,8 @@ beforeEach(() => {
   storedCampaignAvailable = true;
   storedDailyBudget = 0;
   storedLifetimeBudget = 0;
+  liveDailyBudget = 0;
+  liveLifetimeBudget = 0;
   storedTemplate = structuredClone(template);
   variantSource = null;
   requestJob = null;
@@ -61,7 +65,7 @@ beforeEach(() => {
   mocks.leadForm.mockResolvedValue("123456");
   mocks.meta.mockImplementation(async (path: string) => {
     if (path.startsWith("act_111?")) return { id: "act_111", account_id: "111", currency: "USD", name: "US" };
-    if (path.startsWith(`${campaign.id}?`)) return { ...campaign, account_id: "111" };
+    if (path.startsWith(`${campaign.id}?`)) return { ...campaign, account_id: "111", daily_budget: String(liveDailyBudget), lifetime_budget: String(liveLifetimeBudget) };
     if (path.startsWith(`${template.id}?`)) return { ...template, status: "PAUSED", campaign_id: "other" };
     return { success: true };
   });
@@ -183,12 +187,13 @@ describe("batch creation defaults", () => {
     expect(queued.status).toBe("PAUSED");
     expect(queued).not.toHaveProperty("execution_options");
     expect(raw.targeting.age_range).toEqual([18, 65]);
-    expect(mocks.meta).not.toHaveBeenCalled();
+    expect(mocks.meta).toHaveBeenCalledExactlyOnceWith(`${campaign.id}?fields=${BATCH_CAMPAIGN_FIELDS}`);
   });
-  it("queues from synchronized settings without spending Meta calls on duplicate preflight", async () => {
+  it("refreshes the selected campaign budget without scanning the account or writing to Meta", async () => {
     const job = await createBatchLaunch("client", launchInput);
     expect(job.status).toBe("pending");
-    expect(mocks.meta).not.toHaveBeenCalled();
+    expect(mocks.meta).toHaveBeenCalledExactlyOnceWith(`${campaign.id}?fields=${BATCH_CAMPAIGN_FIELDS}`);
+    expect(mocks.options).not.toHaveBeenCalled();
     expect(mocks.insert).toHaveBeenCalledWith(
       expect.objectContaining({
         queue_enabled: true,
@@ -262,7 +267,7 @@ describe("batch creation defaults", () => {
     await createBatchLaunch("client", { ...launchInput, copy: { ...launchInput.copy, [field]: "999999" } });
     expect(mocks.identities).not.toHaveBeenCalled();
     expect(mocks.insert).toHaveBeenCalledOnce();
-    expect(mocks.meta).not.toHaveBeenCalled();
+    expect(mocks.meta).toHaveBeenCalledExactlyOnceWith(`${campaign.id}?fields=${BATCH_CAMPAIGN_FIELDS}`);
   });
   it("persists every variant with canonical scalar fallbacks for the resumable worker", async () => {
     const copy = {
@@ -323,7 +328,7 @@ describe("batch creation defaults", () => {
         })
       })
     );
-    expect(mocks.meta).not.toHaveBeenCalled();
+    expect(mocks.meta).toHaveBeenCalledExactlyOnceWith(`${campaign.id}?fields=${BATCH_CAMPAIGN_FIELDS}`);
     expect(launchInput.name).toBe("Batch 01");
   });
   it("preserves the original name of an existing job", () => {
@@ -352,7 +357,8 @@ describe("batch creation defaults", () => {
     delete partial[field];
     storedTemplate = partial as typeof template;
     await createBatchLaunch("client", launchInput);
-    expect(mocks.meta).toHaveBeenCalledExactlyOnceWith(`${template.id}?fields=${BATCH_TEMPLATE_FIELDS}`);
+    expect(mocks.meta).toHaveBeenCalledWith(`${template.id}?fields=${BATCH_TEMPLATE_FIELDS}`);
+    expect(mocks.meta).toHaveBeenCalledTimes(2);
     expect(mocks.insert.mock.calls[0][0].payload.adsetPayload).toMatchObject({
       optimization_goal: template.optimization_goal, billing_event: template.billing_event,
       targeting: { age_min: 25, genders: [2] }
@@ -372,7 +378,8 @@ describe("batch creation defaults", () => {
   });
   it("does not invent optimization or billing defaults if Meta also omits them", async () => {
     storedTemplate = { id: template.id } as typeof template;
-    mocks.meta.mockResolvedValue({ id: template.id, account_id: "111", targeting: template.targeting });
+    mocks.meta.mockImplementation(async (path: string) => path.startsWith(`${campaign.id}?`)
+      ? { ...campaign, account_id: "111" } : { id: template.id, account_id: "111", targeting: template.targeting });
     await expect(createBatchLaunch("client", launchInput)).rejects.toThrow(/Optimierungsziel oder Abrechnungsart/);
     expect(mocks.insert).not.toHaveBeenCalled();
   });
@@ -393,6 +400,8 @@ describe("batch creation defaults", () => {
   it.each(["daily", "lifetime"])("preserves normalized %s CBO budgets without remapping them to zero", async (kind) => {
     storedDailyBudget = kind === "daily" ? 10000 : 0;
     storedLifetimeBudget = kind === "lifetime" ? 100000 : 0;
+    liveDailyBudget = storedDailyBudget;
+    liveLifetimeBudget = storedLifetimeBudget;
     await createBatchLaunch("client", { ...launchInput, settings: { ...launchInput.settings, dailyBudget: "" },
       activate: true, activationBudget: { dailyBudget: storedDailyBudget, lifetimeBudget: storedLifetimeBudget } });
     const payload = mocks.insert.mock.calls[0][0].payload;
@@ -400,7 +409,7 @@ describe("batch creation defaults", () => {
     expect(payload.adsetPayload).not.toHaveProperty("daily_budget");
     expect(payload.adsetPayload).not.toHaveProperty("bid_strategy");
     expect(payload.adsetPayload.status).toBe("PAUSED");
-    expect(mocks.meta).not.toHaveBeenCalled();
+    expect(mocks.meta).toHaveBeenCalledExactlyOnceWith(`${campaign.id}?fields=${BATCH_CAMPAIGN_FIELDS}`);
   });
   it("uses the freshly loaded CBO budget when the stored campaign was stale", async () => {
     storedCampaignStatus = "PAUSED";
@@ -410,6 +419,20 @@ describe("batch creation defaults", () => {
     const payload = mocks.insert.mock.calls[0][0].payload;
     expect(payload.campaign.dailyBudget).toBe(12500);
     expect(payload.adsetPayload).not.toHaveProperty("daily_budget");
+  });
+  it.each(["daily", "lifetime"])("does not treat an active campaign with missing stored budgets as ABO (%s)", async (kind) => {
+    liveDailyBudget = kind === "daily" ? 3000 : 0;
+    liveLifetimeBudget = kind === "lifetime" ? 90000 : 0;
+    await createBatchLaunch("client", launchInput);
+    const payload = mocks.insert.mock.calls[0][0].payload;
+    expect(payload.campaign).toMatchObject({ dailyBudget: liveDailyBudget, lifetimeBudget: liveLifetimeBudget });
+    for (const field of ["daily_budget", "lifetime_budget", "bid_strategy", "bid_amount"])
+      expect(payload.adsetPayload).not.toHaveProperty(field);
+  });
+  it("does not fall back to an active but stale snapshot when the budget refresh fails", async () => {
+    mocks.meta.mockRejectedValue(new MetaLaunchError("Budget lookup failed", false));
+    await expect(createBatchLaunch("client", launchInput)).rejects.toThrow("Budget lookup failed");
+    expect(mocks.insert).not.toHaveBeenCalled();
   });
 });
 
@@ -450,7 +473,18 @@ describe("intentional batch variants", () => {
     expect(args.p_payload.sourceGroups).toEqual(launchInput.groups);
     expect(variantSource).toEqual(snapshot);
     expect(mocks.insert).not.toHaveBeenCalled();
-    expect(mocks.meta).not.toHaveBeenCalled();
+    expect(mocks.meta).toHaveBeenCalledExactlyOnceWith(`${campaign.id}?fields=${BATCH_CAMPAIGN_FIELDS}`);
+  });
+  it("uses the current CBO budget for a new variant even if the local campaign budget was lost", async () => {
+    liveDailyBudget = 3000;
+    const snapshot = structuredClone(variantSource);
+    await createBatchLaunch("client", input());
+    const payload = mocks.rpc.mock.calls[0][1].p_payload;
+    expect(payload.campaign.dailyBudget).toBe(3000);
+    expect(payload.adsetPayload).not.toHaveProperty("daily_budget");
+    expect(payload.adsetPayload).not.toHaveProperty("bid_strategy");
+    expect(payload.adsetPayload.status).toBe("PAUSED");
+    expect(variantSource).toEqual(snapshot);
   });
   it("returns an existing request before downloading or submitting anything again", async () => {
     requestJob = { ...variantSource!, id: "existing", source_job_id: sourceId, request_id: requestId, variant_number: 2 };
@@ -461,9 +495,11 @@ describe("intentional batch variants", () => {
   it("hydrates a partial legacy variant template without changing its saved copy or source job", async () => {
     variantSource!.payload.adsetPayload = { targeting: template.targeting };
     const original = structuredClone(variantSource);
-    mocks.meta.mockResolvedValue({ ...template, id: "100", name: "Original Adset", status: "PAUSED" });
+    mocks.meta.mockImplementation(async (path: string) => path.startsWith(`${campaign.id}?`)
+      ? { ...campaign, account_id: "111" } : { ...template, id: "100", name: "Original Adset", status: "PAUSED" });
     await createBatchLaunch("client", input());
-    expect(mocks.meta).toHaveBeenCalledExactlyOnceWith(`100?fields=${BATCH_TEMPLATE_FIELDS}`);
+    expect(mocks.meta).toHaveBeenCalledWith(`100?fields=${BATCH_TEMPLATE_FIELDS}`);
+    expect(mocks.meta).toHaveBeenCalledTimes(2);
     expect(mocks.rpc.mock.calls[0][1].p_payload.adsetPayload).toMatchObject({
       optimization_goal: template.optimization_goal, billing_event: template.billing_event, status: "PAUSED"
     });

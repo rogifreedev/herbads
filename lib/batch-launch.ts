@@ -489,11 +489,10 @@ export async function createBatchLaunch(clientId: string, input: BatchLaunchInpu
   let selectedTemplate = variantSource?.state.adsetId === input.templateId
     ? variantTemplate(variantSource) : stored.templates.find((item) => item.id === input.templateId);
   if (process.env.META_SYSTEM_USER_ACCESS_TOKEN?.trim()) {
-    // Catalog snapshots can contain only status fields or an outdated PAUSED campaign.
-    // Hydrate the selected objects only; a full account scan is unnecessary here.
+    // Missing/stale snapshot budgets must never be treated as confirmation of an ABO campaign.
+    // Refresh only the selected campaign; complete template settings can still use the snapshot.
     const [liveCampaign, liveTemplate] = await Promise.all([
-      !campaign || campaign.status !== "ACTIVE" || !campaign.objective
-        ? metaLaunchRequest<Record<string, unknown>>(`${input.campaignId}?fields=${BATCH_CAMPAIGN_FIELDS}`) : null,
+      metaLaunchRequest<Record<string, unknown>>(`${input.campaignId}?fields=${BATCH_CAMPAIGN_FIELDS}`),
       !completeBatchTemplate(selectedTemplate?.raw)
         ? metaLaunchRequest<Record<string, unknown>>(`${input.templateId}?fields=${BATCH_TEMPLATE_FIELDS}`) : null
     ]);

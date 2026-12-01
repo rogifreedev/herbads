@@ -13,6 +13,10 @@ const mocks = vi.hoisted(() => ({
   database: vi.fn(),
   revalidate: vi.fn()
 }));
+vi.mock("@/lib/meta/batch-identities", () => ({ getLiveBatchIdentities: async () => ({
+  pages: [{ id: "123", name: "Page" }], instagramAccounts: [{ id: "456", name: "Instagram" }]
+}) }));
+vi.mock("@/lib/meta/batch-catalogs", () => ({ validateLiveBatchProductExtension: async () => undefined }));
 vi.mock("@/lib/supabase/service-role", () => ({ createSupabaseServiceRoleClient: mocks.database }));
 vi.mock("@/lib/batch-launch-drive", () => ({ downloadBatchMedia: mocks.download }));
 vi.mock("@/lib/batch-image-upload", () => ({ prepareBatchImage: mocks.prepareImage }));
@@ -181,6 +185,70 @@ beforeEach(() => {
 });
 
 describe("resumable paused batch worker", () => {
+  it.each(["daily", "lifetime"])("repairs a queued CBO budget conflict before Meta validation and persists it for creation (%s)", async (kind) => {
+    row.state.validated = false;
+    const liveBudget = kind === "daily" ? { daily_budget: "3000" } : { lifetime_budget: "90000" };
+    const baseRequest = mocks.request.getMockImplementation()!;
+    mocks.request.mockImplementation(async (path: string, values?: Record<string, unknown>) => {
+      if (path.startsWith(`${campaign.id}?`)) return { ...campaign, account_id: "111", ...liveBudget };
+      if (path.startsWith(`${template.id}?`)) return template;
+      if (path.endsWith("/adsets")) {
+        for (const field of ["daily_budget", "lifetime_budget", "bid_strategy", "bid_amount"]) {
+          expect(values).not.toHaveProperty(field);
+          expect(row.payload.adsetPayload).not.toHaveProperty(field);
+        }
+        expect(values?.status).toBe("PAUSED");
+      }
+      return baseRequest(path, values);
+    });
+    await processBatchLaunch("client", "job");
+    expect(row.state.validated).toBe(true);
+    expect(row.payload.campaign).toMatchObject({ dailyBudget: kind === "daily" ? 3000 : 0, lifetimeBudget: kind === "lifetime" ? 90000 : 0 });
+    expect(writes.filter((write) => write.table === "batch_launch_jobs")).toHaveLength(1);
+    await processBatchLaunch("client", "job");
+    expect(row.state.adsetId).toBe("100");
+    expect(mocks.request.mock.calls.filter(([path]) => path.endsWith("/adsets"))).toHaveLength(2);
+  });
+  it("does not invent an ABO budget after a queued CBO campaign loses its budget", async () => {
+    row.state.validated = false;
+    row.payload.campaign = { ...campaign, dailyBudget: 3000 };
+    delete row.payload.adsetPayload.daily_budget;
+    mocks.request.mockImplementation(async (path: string) => path.startsWith(`${campaign.id}?`)
+      ? { ...campaign, account_id: "111" } : template);
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe("failed");
+    expect(row.error).toMatch(/Adset-Budget bestaetigen/);
+    expect(mocks.request.mock.calls.every(([, body]) => body === undefined)).toBe(true);
+  });
+  it("does not accept an unconfirmed live CBO budget for automatic activation", async () => {
+    row.state.validated = false;
+    row.payload.input.activate = true;
+    mocks.request.mockImplementation(async (path: string) => path.startsWith(`${campaign.id}?`)
+      ? { ...campaign, account_id: "111", daily_budget: "3000" } : template);
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe("failed");
+    expect(row.error).toMatch(/Kampagnenbudget/);
+    expect(writes).toHaveLength(0);
+    expect(mocks.request.mock.calls.every(([, body]) => body === undefined)).toBe(true);
+  });
+  it("does not validate or create an adset if saving the corrected budget fails", async () => {
+    row.state.validated = false;
+    mocks.request.mockImplementation(async (path: string) => path.startsWith(`${campaign.id}?`)
+      ? { ...campaign, account_id: "111", daily_budget: "3000" } : template);
+    const db = mocks.database.getMockImplementation()!();
+    const from = db.from;
+    db.from = (table: string) => {
+      const query = from(table);
+      if (table === "batch_launch_jobs") query.single = async () => ({ data: null, error: { message: "Lease lost" } });
+      return query;
+    };
+    mocks.database.mockReturnValueOnce(db);
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe("failed");
+    expect(row.error).toMatch(/Budgeteinstellungen.*gespeichert/);
+    expect(row.state.validated).toBe(false);
+    expect(mocks.request.mock.calls.every(([, body]) => body === undefined)).toBe(true);
+  });
   it("passes the saved catalog opt-in to every creative without activating the adset", async () => {
     row.payload.input.productExtension = { catalogId: "12345", productSetId: "67890" };
     for (let i = 0; i < 8; i++) await processBatchLaunch("client", "job");

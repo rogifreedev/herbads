@@ -137,7 +137,24 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
       if (input.productExtension && !supportsProductExtension(String(rawCampaign.objective), payload.adsetPayload.destination_type))
         throw new Error("Katalogartikel benoetigen eine Sales- oder Traffic-Kampagne mit Website-Ziel.");
       await validateLiveBatchProductExtension(metaAccountId, input.productExtension);
-      validateLaunchActivation(input.activate, mapBatchCampaign(rawCampaign), input.activationBudget);
+      const campaign = mapBatchCampaign(rawCampaign);
+      validateLaunchActivation(input.activate, campaign, input.activationBudget);
+      const adsetPayload = { ...payload.adsetPayload };
+      if (campaign.dailyBudget || campaign.lifetimeBudget) {
+        for (const field of ["daily_budget", "lifetime_budget", "bid_strategy", "bid_amount"]) delete adsetPayload[field];
+      } else if (!(Number(adsetPayload.daily_budget) > 0 || Number(adsetPayload.lifetime_budget) > 0)) {
+        throw new Error("Die Kampagne hat kein Kampagnenbudget mehr. Bitte die Einstellungen neu laden und ein Adset-Budget bestaetigen.");
+      }
+      if (JSON.stringify(adsetPayload) !== JSON.stringify(payload.adsetPayload) ||
+          JSON.stringify(campaign) !== JSON.stringify(payload.campaign)) {
+        // Save under this worker's lease so the next queue step cannot reuse the stale budget.
+        const prepared = { ...payload, campaign, adsetPayload };
+        const { data, error } = await db.from("batch_launch_jobs").update({ payload: prepared })
+          .eq("client_id", clientId).eq("id", job.id).eq("lease_token", token).select("id").single();
+        if (error || !data) throw new Error("Die aktuellen Kampagnen-Budgeteinstellungen konnten nicht gespeichert werden.");
+        payload.campaign = campaign;
+        payload.adsetPayload = adsetPayload;
+      }
       await metaLaunchRequest(`${metaAccountId}/adsets`, {
         ...payload.adsetPayload,
         execution_options: ["validate_only"]
