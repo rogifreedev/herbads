@@ -33,10 +33,13 @@ of the product row by placement and eligibility; it is not guaranteed on every i
 - Enabled: `creative_sourcing_spec.associated_product_set_id` plus explicit `OPT_IN`.
 - Supports Sales/Traffic website campaigns. The existing pixel, optimization, budget,
   media placement matching and text variants remain unchanged.
-- Catalog discovery uses the selected ad account's business (`owned_product_catalogs`
-  and `client_product_catalogs`). The system user needs access to that business and
-  catalog, with the appropriate Meta permissions. Access failures are shown, not
-  treated as an empty catalog.
+- Catalog discovery combines the selected ad account's business (`owned_product_catalogs`
+  and `client_product_catalogs`) with the connected system user's `assigned_product_catalogs`.
+  Shopify/partner catalogs can be directly assigned without belonging to the account's
+  owner business. Only Meta-authorized catalog sources are listed; HERBAds validates
+  the client/account on each request. Catalog selection remains explicit, never based
+  on a name match. Partial source failures display warnings while preserving available
+  catalogs; a failure without usable results is not treated as an empty catalog.
 - Product-set membership and non-empty sets are checked before queueing and again
   by the worker. Configuration is stored in the existing job JSON payload and
   carried into editable versions and cancelled-upload drafts. No migration needed.

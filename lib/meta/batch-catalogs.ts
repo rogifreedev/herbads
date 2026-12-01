@@ -3,16 +3,16 @@ import { createHash } from "node:crypto";
 import { getRequiredEnv } from "@/lib/env";
 import { metaLaunchList, metaLaunchRequest } from "@/lib/meta/batch-launch";
 import { validateProductExtension } from "@/lib/batch-product-extension";
-import type { BatchCatalogOption, BatchProductExtension } from "@/lib/batch-launch-types";
+import type { BatchCatalogDiscovery, BatchCatalogOption, BatchCatalogWarning, BatchProductExtension } from "@/lib/batch-launch-types";
 
 type MetaCatalog = { id: string; name?: string; product_count?: number };
-const cache = new Map<string, { expires: number; promise: Promise<BatchCatalogOption[]> }>();
+const cache = new Map<string, { expires: number; promise: Promise<unknown> }>();
 
-function cached(key: string, fresh: boolean, load: () => Promise<BatchCatalogOption[]>) {
+function cached<T>(key: string, fresh: boolean, load: () => Promise<T>) {
   const tokenHash = createHash("sha256").update(getRequiredEnv("META_SYSTEM_USER_ACCESS_TOKEN")).digest("hex");
   key = `${process.env.META_API_VERSION || "v25.0"}:${tokenHash}:${key}`;
   const previous = cache.get(key);
-  if (!fresh && previous && previous.expires > Date.now()) return previous.promise;
+  if (!fresh && previous && previous.expires > Date.now()) return previous.promise as Promise<T>;
   const entry = { expires: Date.now() + 5 * 60_000, promise: load() };
   if (cache.size >= 40) cache.delete(cache.keys().next().value!);
   cache.set(key, entry);
@@ -27,27 +27,43 @@ function options(items: MetaCatalog[]): BatchCatalogOption[] {
   }])).values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export function getLiveBatchCatalogs(metaAccountId: string, fresh = false) {
+export function getLiveBatchCatalogDiscovery(metaAccountId: string, fresh = false): Promise<BatchCatalogDiscovery> {
   if (!/^act_\d+$/.test(metaAccountId)) throw new Error("Ungueltiges Werbekonto.");
   return cached(`catalogs:${metaAccountId}`, fresh, async () => {
-    const account = await metaLaunchRequest<{ business?: { id: string } }>(`${metaAccountId}?fields=business`);
+    const account = await metaLaunchRequest<{ id: string; business?: { id: string } }>(`${metaAccountId}?fields=id,business`);
+    if (account.id !== metaAccountId) throw new Error("Die Meta-Katalogabfrage gehoert nicht zum ausgewaehlten Werbekonto.");
     const businessId = account.business?.id;
-    if (!businessId || !/^\d+$/.test(businessId))
-      throw new Error("Dem Werbekonto ist kein zugaengliches Meta-Unternehmen zugeordnet.");
-    // Restrict discovery to the selected account's business, never all businesses of the system user.
-    const [owned, shared] = await Promise.all([
-      metaLaunchList<MetaCatalog>(`${businessId}/owned_product_catalogs?fields=id,name,product_count&limit=100`),
-      metaLaunchList<MetaCatalog>(`${businessId}/client_product_catalogs?fields=id,name,product_count&limit=100`)
-    ]);
-    return options([...owned, ...shared]);
+    // Partner/Shopify catalogs can be assigned to our system user without belonging
+    // to the ad account's owner business. Meta's assignment is the access boundary.
+    const sources: { path: string; warning: BatchCatalogWarning }[] = [
+      { path: "me/assigned_product_catalogs", warning: "assignedCatalogsUnavailable" }
+    ];
+    if (businessId && /^\d+$/.test(businessId)) sources.push(
+      { path: `${businessId}/owned_product_catalogs`, warning: "ownedCatalogsUnavailable" },
+      { path: `${businessId}/client_product_catalogs`, warning: "sharedCatalogsUnavailable" }
+    );
+    const results = await Promise.allSettled(sources.map(({ path }) =>
+      metaLaunchList<MetaCatalog>(`${path}?fields=id,name,product_count&limit=100`)));
+    const catalogs = options(results.flatMap((result) => result.status === "fulfilled" ? result.value : []));
+    const warnings = results.flatMap((result, index) => result.status === "rejected" ? [sources[index].warning] : []);
+    if (!catalogs.length && warnings.length) {
+      const failure = results.find((result) => result.status === "rejected") as PromiseRejectedResult;
+      // Preserve Meta error codes so the background queue can still classify retries.
+      throw failure.reason instanceof Error ? failure.reason : new Error("Katalogauswahl konnte nicht vollstaendig geladen werden.");
+    }
+    return { catalogs, ...(warnings.length ? { warnings } : {}) };
   });
+}
+
+export async function getLiveBatchCatalogs(metaAccountId: string, fresh = false) {
+  return (await getLiveBatchCatalogDiscovery(metaAccountId, fresh)).catalogs;
 }
 
 export async function getLiveBatchProductSets(metaAccountId: string, catalogId: string, fresh = false) {
   if (!/^\d{1,40}$/.test(catalogId)) throw new Error("Ungueltiger Katalog.");
   const catalogs = await getLiveBatchCatalogs(metaAccountId, fresh);
   if (!catalogs.some((catalog) => catalog.id === catalogId))
-    throw new Error("Der Katalog ist fuer das Unternehmen dieses Werbekontos nicht verfuegbar.");
+    throw new Error("Der Katalog ist ueber die verbundene Meta-Identitaet nicht verfuegbar.");
   return cached(`sets:${metaAccountId}:${catalogId}`, fresh, async () => options(
     await metaLaunchList<MetaCatalog>(`${catalogId}/product_sets?fields=id,name,product_count&limit=100`)
   ));

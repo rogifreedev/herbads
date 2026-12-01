@@ -6,9 +6,9 @@ import { Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import type { BatchCatalogOption, BatchProductExtension } from "@/lib/batch-launch-types";
+import type { BatchCatalogOption, BatchCatalogWarning, BatchProductExtension } from "@/lib/batch-launch-types";
 
-type Options = { key: string; items?: BatchCatalogOption[]; error?: string };
+type Options = { key: string; items?: BatchCatalogOption[]; error?: string; warnings?: BatchCatalogWarning[] };
 const selectClass = "h-10 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50";
 
 export function BatchCatalogFields({ endpoint, accountId, value, supported, onChange, onReadyChange }: {
@@ -42,7 +42,7 @@ export function BatchCatalogFields({ endpoint, accountId, value, supported, onCh
       .then(async (response) => {
         const data = await response.json();
         if (!response.ok) throw new Error(data.error ?? t("loadError"));
-        if (!controller.signal.aborted) setCatalogState({ key: catalogKey, items: data.catalogs });
+        if (!controller.signal.aborted) setCatalogState({ key: catalogKey, items: data.catalogs, warnings: data.warnings });
       })
       .catch((error) => {
         if (!controller.signal.aborted) setCatalogState({ key: catalogKey, error: error instanceof Error ? error.message : t("loadError") });
@@ -88,6 +88,9 @@ export function BatchCatalogFields({ endpoint, accountId, value, supported, onCh
           <Loader2 className="h-4 w-4 animate-spin" />{t("loading")}
         </p> : null}
         {error ? <Alert variant="warning"><AlertDescription>{error}</AlertDescription></Alert> : null}
+        {catalogs?.warnings?.length ? <Alert variant="warning"><AlertDescription>
+          {catalogs.warnings.map((warning) => <p key={warning}>{t(warning)}</p>)}
+        </AlertDescription></Alert> : null}
         <div className="grid min-w-0 gap-4 sm:grid-cols-2">
           <div className="min-w-0 space-y-2">
             <Label htmlFor="launch-catalog-id">{t("catalog")}</Label>

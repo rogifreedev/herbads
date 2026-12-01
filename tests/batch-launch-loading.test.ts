@@ -10,12 +10,15 @@ const mocks = vi.hoisted(() => ({
   currency: "EUR" as string | null,
   updateError: false,
   identities: vi.fn(),
+  catalogs: vi.fn(),
+  productSets: vi.fn(),
   tables: [] as string[],
   denied: false
 }));
 vi.mock("@/lib/supabase/service-role", () => ({ createSupabaseServiceRoleClient: mocks.database }));
 vi.mock("@/lib/batch-launch-drive", () => ({ listBatchMedia: mocks.media }));
 vi.mock("@/lib/meta/batch-identities", () => ({ getLiveBatchIdentities: mocks.identities }));
+vi.mock("@/lib/meta/batch-catalogs", () => ({ getLiveBatchCatalogDiscovery: mocks.catalogs, getLiveBatchProductSets: mocks.productSets }));
 vi.mock("@/lib/batch-media-matching", () => ({ matchBatchMedia: mocks.matching }));
 vi.mock("@/lib/meta/batch-launch", async (original) => ({
   ...(await original<typeof import("@/lib/meta/batch-launch")>()),
@@ -26,7 +29,8 @@ import {
   getBatchLaunchContext,
   getBatchLaunchMedia,
   getBatchLaunchOptions,
-  getBatchLaunchIdentities
+  getBatchLaunchIdentities,
+  getBatchLaunchCatalogs
 } from "@/lib/batch-launch";
 import { MetaLaunchError } from "@/lib/meta/batch-launch";
 
@@ -42,6 +46,8 @@ beforeEach(() => {
   mocks.matching.mockResolvedValue({ groups: [], matchingUnavailable: false });
   mocks.options.mockResolvedValue({ campaigns: [], templates: [] });
   mocks.identities.mockResolvedValue({ pages: [], instagramAccounts: [] });
+  mocks.catalogs.mockResolvedValue({ catalogs: [{ id: "300", name: "Shopify catalog", productCount: 70 }], warnings: ["ownedCatalogsUnavailable"] });
+  mocks.productSets.mockResolvedValue([{ id: "301", name: "All Products", productCount: 70 }]);
   mocks.database.mockReturnValue({
     rpc: async () => ({ data: [], error: null }),
     from(table: string) {
@@ -51,7 +57,7 @@ beforeEach(() => {
       const data = () => {
         if (mocks.denied || (filters.client_id && filters.client_id !== "client")) return [];
         if (table === "batch_folder_checks") return [{ drive_folder_id: "folder", name: "Batch" }];
-        if (table === "meta_ad_accounts") return [{ id: "account", client_id: "client", meta_account_id: "act_111", name: null, currency: mocks.currency }];
+        if (table === "meta_ad_accounts") return filters.id && filters.id !== "account" ? [] : [{ id: "account", client_id: "client", meta_account_id: "act_111", name: null, currency: mocks.currency }];
         if (table === "meta_campaigns")
           return [{ meta_campaign_id: "123", name: "Synced campaign", status: "ACTIVE", raw: {} }];
         if (table === "meta_ad_sets")
@@ -86,6 +92,18 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("progressive batch loading", () => {
+  it("keeps client/account authorization on assigned-catalog discovery and product sets", async () => {
+    expect(await getBatchLaunchCatalogs("client", "account", undefined, true)).toEqual({
+      catalogs: [{ id: "300", name: "Shopify catalog", productCount: 70 }], warnings: ["ownedCatalogsUnavailable"]
+    });
+    expect(mocks.catalogs).toHaveBeenCalledWith("act_111", true);
+    expect(await getBatchLaunchCatalogs("client", "account", "300", true)).toEqual({ productSets: [{ id: "301", name: "All Products", productCount: 70 }] });
+    expect(mocks.productSets).toHaveBeenCalledWith("act_111", "300", true);
+    await expect(getBatchLaunchCatalogs("other-client", "account")).rejects.toThrow(/Werbekonto/);
+    await expect(getBatchLaunchCatalogs("client", "foreign-account", "300")).rejects.toThrow(/Werbekonto/);
+    expect(mocks.catalogs).toHaveBeenCalledTimes(1);
+    expect(mocks.productSets).toHaveBeenCalledTimes(1);
+  });
   it.each([null, "null", "", "US", "ZZZ"])("repairs missing/invalid currency %j from this account's Meta metadata", async (currency) => {
     mocks.currency = currency;
     const context = await getBatchLaunchContext("client", "folder", "account");

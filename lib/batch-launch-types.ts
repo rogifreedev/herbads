@@ -126,6 +126,8 @@ export type BatchLaunchInput = {
 
 export type BatchProductExtension = { catalogId: string; productSetId: string };
 export type BatchCatalogOption = { id: string; name: string; productCount: number | null };
+export type BatchCatalogWarning = "assignedCatalogsUnavailable" | "ownedCatalogsUnavailable" | "sharedCatalogsUnavailable";
+export type BatchCatalogDiscovery = { catalogs: BatchCatalogOption[]; warnings?: BatchCatalogWarning[] };
 
 export type BatchUploadedMedia = {
   imageHash?: string;

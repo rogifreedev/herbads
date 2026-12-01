@@ -15,6 +15,9 @@
   },
   "batchLaunch": {
     "catalogProducts": {
+      "assignedCatalogsUnavailable": "Direkt zugewiesene Kataloge konnten nicht geladen werden. Die Auswahl ist möglicherweise unvollständig.",
+      "ownedCatalogsUnavailable": "Eigene Kataloge des Konto-Unternehmens konnten nicht geladen werden. Andere verfügbare Kataloge bleiben auswählbar.",
+      "sharedCatalogsUnavailable": "Partner-Kataloge des Konto-Unternehmens konnten nicht geladen werden. Andere verfügbare Kataloge bleiben auswählbar.",
       "enabled": "Katalogartikel unter Bild/Video hinzufügen",
       "catalog": "Katalog",
       "productSet": "Produktset",
@@ -24,7 +27,7 @@
       "loadError": "Katalogauswahl konnte nicht geladen werden.",
       "refresh": "Katalogauswahl aktualisieren",
       "unavailable": "Nicht verfügbar ({id})",
-      "noCatalogs": "Keine zugänglichen Kataloge für dieses Unternehmen gefunden.",
+      "noCatalogs": "Keine zugänglichen Kataloge über die verbundene Meta-Identität gefunden.",
       "noSets": "Keine Produktsets in diesem Katalog gefunden.",
       "unsupported": "Katalogartikel benötigen eine Sales- oder Traffic-Kampagne mit Website-Ziel."
     },

@@ -3,7 +3,7 @@ import { normalizeBatchCopy } from "@/lib/batch-launch-copy";
 import { canRestartBatch } from "@/lib/batch-launch-retry";
 import { isBatchUuid, originalBatchGroups } from "@/lib/batch-variants";
 import { getLiveBatchIdentities } from "@/lib/meta/batch-identities";
-import { getLiveBatchCatalogs, getLiveBatchProductSets, validateLiveBatchProductExtension } from "@/lib/meta/batch-catalogs";
+import { getLiveBatchCatalogDiscovery, getLiveBatchProductSets, validateLiveBatchProductExtension } from "@/lib/meta/batch-catalogs";
 import { supportsProductExtension, validateProductExtension } from "@/lib/batch-product-extension";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/service-role";
 import { listBatchMedia } from "@/lib/batch-launch-drive";
@@ -453,7 +453,7 @@ export async function getBatchLaunchCatalogs(clientId: string, accountId: string
   const account = await launchAccount(clientId, accountId);
   return catalogId
     ? { productSets: await getLiveBatchProductSets(account.meta_account_id, catalogId, fresh) }
-    : { catalogs: await getLiveBatchCatalogs(account.meta_account_id, fresh) };
+    : getLiveBatchCatalogDiscovery(account.meta_account_id, fresh);
 }
 
 export async function createBatchLaunch(clientId: string, input: BatchLaunchInput) {

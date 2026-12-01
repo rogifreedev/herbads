@@ -15,6 +15,9 @@
   },
   "batchLaunch": {
     "catalogProducts": {
+      "assignedCatalogsUnavailable": "Impossibile caricare i cataloghi assegnati direttamente. L'elenco potrebbe essere incompleto.",
+      "ownedCatalogsUnavailable": "Impossibile caricare i cataloghi di proprietà dell'azienda dell'account. Gli altri cataloghi disponibili restano selezionabili.",
+      "sharedCatalogsUnavailable": "Impossibile caricare i cataloghi partner dell'azienda dell'account. Gli altri cataloghi disponibili restano selezionabili.",
       "enabled": "Aggiungi articoli del catalogo sotto immagine/video",
       "catalog": "Catalogo",
       "productSet": "Set di prodotti",
@@ -24,7 +27,7 @@
       "loadError": "Impossibile caricare i cataloghi.",
       "refresh": "Aggiorna cataloghi",
       "unavailable": "Non disponibile ({id})",
-      "noCatalogs": "Nessun catalogo accessibile per questa azienda.",
+      "noCatalogs": "Nessun catalogo accessibile tramite l'identità Meta collegata.",
       "noSets": "Nessun set di prodotti in questo catalogo.",
       "unsupported": "Gli articoli del catalogo richiedono una campagna Vendite o Traffico con destinazione sito web."
     },

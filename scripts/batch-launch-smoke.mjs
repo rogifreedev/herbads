@@ -228,6 +228,7 @@ async function main() {
     let mediaRequests = 0;
     let catalogRequests = 0;
     let failCatalogs = false;
+    let catalogWarnings = [];
     let pauseCampaignOnRefresh = false;
     let failMedia = false,
       failOptions = false,
@@ -284,8 +285,8 @@ async function main() {
               { id: "102", name: "Sommer", productCount: 8 },
               { id: "103", name: "Leeres Set", productCount: 0 }
             ] : [] }
-          : { catalogs: [
-              { id: "100", name: "Shop-Katalog", productCount: 20 },
+          : { warnings: catalogWarnings, catalogs: [
+              { id: "100", name: "Shopify Product Catalog (i60npq-xu.myshopify.com)", productCount: 20 },
               { id: "200", name: "Weiterer Katalog", productCount: 10 }
             ] };
       } else if (url.pathname.endsWith("/launch/identities")) {
@@ -475,9 +476,12 @@ async function main() {
     assert.equal(await page.locator("#launch-campaign").inputValue(), "789");
     assert(await pausedButton.isEnabled());
     assert.equal(catalogRequests, 0, "Disabled product extensions do not slow initial loading");
+    catalogWarnings = ["ownedCatalogsUnavailable", "sharedCatalogsUnavailable"];
     await page.locator("#launch-catalog-enabled").check();
     assert(await pausedButton.isDisabled(), "Catalog opt-in requires both selections");
     await page.locator('#launch-catalog-id option[value="100"]').waitFor({ state: "attached" });
+    assert.match(await page.locator('#launch-catalog-id option[value="100"]').textContent(), /i60npq-xu/);
+    await page.getByText("Eigene Kataloge des Konto-Unternehmens konnten nicht geladen werden. Andere verfügbare Kataloge bleiben auswählbar.", { exact: true }).waitFor();
     await page.locator("#launch-catalog-id").selectOption("100");
     await page.locator('#launch-product-set-id option[value="101"]').waitFor({ state: "attached" });
     assert(await page.locator('#launch-product-set-id option[value="103"]').isDisabled());
@@ -510,6 +514,7 @@ async function main() {
     await page.locator("#launch-catalog-enabled").uncheck();
     assert(await pausedButton.isEnabled(), "Turning off catalog products unblocks an ordinary ad");
     failCatalogs = false;
+    catalogWarnings = [];
     await page.locator("#launch-campaign").selectOption("");
     await page.locator("#launch-text").fill(copy.primaryText);
     const expectedName = "Batch 01 - Herbstkampagne";
