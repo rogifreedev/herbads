@@ -21,3 +21,26 @@ npm run dev
 ## GitHub
 
 Repository: `https://github.com/rogifreedev/herbads`
+
+## Optional Catalog Products In Batch Ads
+
+The batch form can opt in to a product row below a single image/video using Meta's
+[Product Extensions API](https://developers.facebook.com/documentation/ads-commerce/marketing-api/advantage-catalog-ads/product-extensions).
+This is not a carousel creative or an Instant Experience. Meta determines delivery
+of the product row by placement and eligibility; it is not guaranteed on every impression.
+
+- Disabled by default, with explicit `product_extensions.enroll_status=OPT_OUT`.
+- Enabled: `creative_sourcing_spec.associated_product_set_id` plus explicit `OPT_IN`.
+- Supports Sales/Traffic website campaigns. The existing pixel, optimization, budget,
+  media placement matching and text variants remain unchanged.
+- Catalog discovery uses the selected ad account's business (`owned_product_catalogs`
+  and `client_product_catalogs`). The system user needs access to that business and
+  catalog, with the appropriate Meta permissions. Access failures are shown, not
+  treated as an empty catalog.
+- Product-set membership and non-empty sets are checked before queueing and again
+  by the worker. Configuration is stored in the existing job JSON payload and
+  carried into editable versions and cancelled-upload drafts. No migration needed.
+- Reference-adset selection alone does not opt in. Changing ad account resets it.
+
+Tests: `npm test` and `node scripts/batch-launch-smoke.mjs`. The smoke test uses
+isolated fixtures; it does not create real Meta ads.

@@ -8,7 +8,8 @@ const mocks = vi.hoisted(() => ({
   identities: vi.fn(),
   options: vi.fn(),
   leadForm: vi.fn(),
-  rpc: vi.fn()
+  rpc: vi.fn(),
+  catalog: vi.fn()
 }));
 let storedCurrency: string | null;
 let storedCampaignStatus: string;
@@ -19,6 +20,7 @@ let storedTemplate: typeof template | null;
 let variantSource: BatchLaunchJobRow | null;
 let requestJob: BatchLaunchJobRow | null;
 vi.mock("@/lib/meta/batch-identities", () => ({ getLiveBatchIdentities: mocks.identities }));
+vi.mock("@/lib/meta/batch-catalogs", () => ({ validateLiveBatchProductExtension: mocks.catalog }));
 vi.mock("@/lib/supabase/service-role", () => ({ createSupabaseServiceRoleClient: mocks.database }));
 vi.mock("@/lib/batch-launch-drive", () => ({ listBatchMedia: mocks.media }));
 vi.mock("@/lib/meta/batch-launch", async (original) => ({
@@ -43,6 +45,7 @@ beforeEach(() => {
   requestJob = null;
   vi.clearAllMocks();
   mocks.insert.mockReset();
+  mocks.catalog.mockReset().mockResolvedValue(undefined);
   mocks.existing.mockReset();
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-09-15T22:30:00Z"));
@@ -126,6 +129,25 @@ afterEach(() => {
 });
 
 describe("batch creation defaults", () => {
+  it("checks the catalog before queueing and persists the opt-in without changing adset optimization", async () => {
+    const productExtension = { catalogId: "12345", productSetId: "67890" };
+    await createBatchLaunch("client", { ...launchInput, productExtension });
+    expect(mocks.catalog).toHaveBeenCalledWith("act_111", productExtension);
+    const payload = mocks.insert.mock.calls[0][0].payload;
+    expect(payload.input.productExtension).toEqual(productExtension);
+    expect(payload.adsetPayload.promoted_object).toEqual(template.promoted_object);
+    expect(payload.adsetPayload.status).toBe("PAUSED");
+  });
+  it("never queues an unavailable catalog selection", async () => {
+    mocks.catalog.mockRejectedValue(new Error("Catalog access revoked"));
+    await expect(createBatchLaunch("client", { ...launchInput, productExtension: { catalogId: "12345", productSetId: "67890" } })).rejects.toThrow(/revoked/);
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+  it("rejects malformed catalog IDs before Drive or database work", async () => {
+    await expect(createBatchLaunch("client", { ...launchInput, productExtension: { catalogId: "no", productSetId: "67890" } })).rejects.toThrow(/Katalog/);
+    expect(mocks.media).not.toHaveBeenCalled();
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
   it("resolves null account currency before converting a USD budget to cents", async () => {
     storedCurrency = null;
     await createBatchLaunch("client", { ...launchInput, settings: { ...launchInput.settings, dailyBudget: "15.01" } });
@@ -409,7 +431,9 @@ describe("intentional batch variants", () => {
     }, error: null }) }));
   });
   it("copies saved fields without inheriting activation or remote upload state", async () => {
+    variantSource!.payload.input.productExtension = { catalogId: "12345", productSetId: "67890" };
     const draft = await getBatchVariantDraft("client", "folder", sourceId, requestId);
+    expect(draft.productExtension).toEqual({ catalogId: "12345", productSetId: "67890" });
     expect(draft).toMatchObject({ sourceJobId: sourceId, requestId, nextVersion: 3, templateId: "100", settings: launchInput.settings, copy: launchInput.copy });
     expect(draft).not.toHaveProperty("activate");
     expect(draft).not.toHaveProperty("state");

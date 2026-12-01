@@ -30,6 +30,8 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { BatchTemplateSelect } from "@/components/batch-template-select";
+import { BatchCatalogFields } from "@/components/batch-catalog-fields";
+import { supportsProductExtension } from "@/lib/batch-product-extension";
 import { MAX_COPY_VARIANTS, normalizeBatchCopy } from "@/lib/batch-launch-copy";
 import { batchLaunchBlockerTargets, getBatchLaunchBlockers } from "@/lib/batch-launch-readiness";
 import { resolveBatchIdentity } from "@/lib/batch-launch-identities";
@@ -65,6 +67,7 @@ import type {
   BatchLaunchPreset,
   BatchTemplateCopySource,
   BatchMediaFile,
+  BatchProductExtension,
   BatchVariantDraft
 } from "@/lib/batch-launch-types";
 
@@ -154,6 +157,8 @@ export function BatchLaunchForm({
   const [campaignId, setCampaignId] = useState("");
   const [templateId, setTemplateId] = useState("");
   const [activate, setActivate] = useState(false);
+  const [productExtension, setProductExtension] = useState<BatchProductExtension>();
+  const [catalogReady, setCatalogReady] = useState(false);
   const [confirmActivation, setConfirmActivation] = useState(false);
   const [identityState, setIdentityState] = useState<{
     accountId: string;
@@ -247,6 +252,8 @@ export function BatchLaunchForm({
         setIdentitySelection(null);
         copyEdits.current = 0;
         setActivate(false);
+        setProductExtension(variantDraft?.productExtension);
+        setCatalogReady(false);
         setConfirmActivation(false);
         setPresetId("");
         setPresetName("");
@@ -508,7 +515,10 @@ export function BatchLaunchForm({
     currency,
     identities,
     identitiesLoading,
-    identitiesError
+    identitiesError,
+    productExtensionEnabled: Boolean(productExtension),
+    productExtensionReady: catalogReady,
+    productExtensionSupported: supportsProductExtension(campaign?.objective, template?.raw.destination_type)
   });
 
   function selectIdentity(key: "pageId" | "instagramId", value: string) {
@@ -688,6 +698,7 @@ export function BatchLaunchForm({
           name,
           settings: { dailyBudget, countries, locales: namedLocales },
           copy,
+          productExtension,
           groups
         })
       });
@@ -725,6 +736,8 @@ export function BatchLaunchForm({
     setCountries(draft.settings.countries);
     setLocales(draft.settings.locales);
     setCopy(copyFields(draft.copy));
+    setProductExtension(draft.productExtension);
+    setCatalogReady(false);
     copyEdits.current++;
     setCopyRequest(null);
     setTemplateCopy(null);
@@ -1372,6 +1385,9 @@ export function BatchLaunchForm({
                   </Field>
                 </div>
               </section>
+              <BatchCatalogFields key={`${clientId}:${optionsAccountId}`} endpoint={endpoint} accountId={optionsAccountId}
+                value={productExtension} supported={supportsProductExtension(campaign?.objective, template?.raw.destination_type)}
+                onChange={(value) => { setCatalogReady(false); setProductExtension(value); }} onReadyChange={setCatalogReady} />
               <section id="launch-copy" tabIndex={-1} className="space-y-4 border-b border-border pb-6">
                 <h3 className="font-heading text-xl">{t("copy")}</h3>
                 {copyLoading ? (

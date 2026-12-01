@@ -27,6 +27,15 @@ const ready = {
 };
 
 describe("batch launch readiness", () => {
+  it("only requires available catalog selections when explicitly enabled", () => {
+    expect(getBatchLaunchBlockers({ ...ready, productExtensionReady: false })).toEqual([]);
+    expect(getBatchLaunchBlockers({ ...ready, productExtensionEnabled: true, productExtensionSupported: true,
+      productExtensionReady: false })).toEqual(["catalog"]);
+    expect(getBatchLaunchBlockers({ ...ready, productExtensionEnabled: true, productExtensionSupported: false,
+      productExtensionReady: true })).toEqual(["catalogObjective"]);
+    expect(getBatchLaunchBlockers({ ...ready, productExtensionEnabled: true, productExtensionSupported: true,
+      productExtensionReady: true })).toEqual([]);
+  });
   it("allows queuing while live identities load or fail, but rejects known unavailable selections", () => {
     expect(getBatchLaunchBlockers({ ...ready, identitiesLoading: true })).toEqual([]);
     expect(getBatchLaunchBlockers({ ...ready, identitiesError: "No permission" })).toEqual([]);

@@ -14,6 +14,20 @@
     "cancelNotice": "I passaggi successivi saranno fermati. Un passaggio Meta già avviato potrebbe completarsi. Gli oggetti creati non vengono eliminati e le inserzioni attive non vengono sospese. Il caricamento non potrà essere ripreso."
   },
   "batchLaunch": {
+    "catalogProducts": {
+      "enabled": "Aggiungi articoli del catalogo sotto immagine/video",
+      "catalog": "Catalogo",
+      "productSet": "Set di prodotti",
+      "selectCatalog": "Seleziona catalogo",
+      "selectSet": "Seleziona set di prodotti",
+      "loading": "Caricamento cataloghi…",
+      "loadError": "Impossibile caricare i cataloghi.",
+      "refresh": "Aggiorna cataloghi",
+      "unavailable": "Non disponibile ({id})",
+      "noCatalogs": "Nessun catalogo accessibile per questa azienda.",
+      "noSets": "Nessun set di prodotti in questo catalogo.",
+      "unsupported": "Gli articoli del catalogo richiedono una campagna Vendite o Traffico con destinazione sito web."
+    },
     "createVariant": "Nuova variante",
     "variantTitle": "Crea una nuova variante del batch",
     "variantSource": "Modello",
@@ -40,6 +54,8 @@
     "identityPending": "Verifica in corso: {id}",
     "blockersTitle": "Da completare prima della creazione:",
     "blockers": {
+      "catalog": "Seleziona un catalogo disponibile e un set di prodotti non vuoto.",
+      "catalogObjective": "Seleziona una campagna Vendite o Traffico con destinazione sito web per gli articoli del catalogo.",
       "currency": "Manca la valuta dell'account. Ricarica la pagina per aggiornare i dati da Meta.",
       "meta": "La connessione Meta non è configurata. Verifica le impostazioni dell'account.",
       "mediaLoading": "Caricamento dei file Drive e delle coppie di formati ancora in corso.",

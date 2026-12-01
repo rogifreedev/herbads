@@ -8,6 +8,8 @@ import { prepareBatchImage } from "@/lib/batch-image-upload";
 import { buildCreativePayload, expandBatchDescriptionVariants, validateLaunchActivation } from "@/lib/batch-launch-plan";
 import { validateBatchIdentity } from "@/lib/batch-launch-identities";
 import { getLiveBatchIdentities } from "@/lib/meta/batch-identities";
+import { validateLiveBatchProductExtension } from "@/lib/meta/batch-catalogs";
+import { supportsProductExtension } from "@/lib/batch-product-extension";
 import {
   BATCH_CAMPAIGN_FIELDS,
   BATCH_TEMPLATE_FIELDS,
@@ -132,6 +134,9 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
       if (rawCampaign.status !== "ACTIVE")
         throw new Error("Die Kampagne ist nicht mehr aktiv. Bitte eine aktive Kampagne auswaehlen.");
       validateBatchIdentity(input.copy, identities);
+      if (input.productExtension && !supportsProductExtension(String(rawCampaign.objective), payload.adsetPayload.destination_type))
+        throw new Error("Katalogartikel benoetigen eine Sales- oder Traffic-Kampagne mit Website-Ziel.");
+      await validateLiveBatchProductExtension(metaAccountId, input.productExtension);
       validateLaunchActivation(input.activate, mapBatchCampaign(rawCampaign), input.activationBudget);
       await metaLaunchRequest(`${metaAccountId}/adsets`, {
         ...payload.adsetPayload,
@@ -234,7 +239,7 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
             ad.creativeId = await createObject(
               `creative:${group.id}`,
               `${metaAccountId}/adcreatives`,
-              buildCreativePayload(group, files, state.media, input.copy, payload.creativeDestination)
+              buildCreativePayload(group, files, state.media, input.copy, payload.creativeDestination, input.productExtension)
             );
           } else {
             state.step = "ad";
@@ -387,7 +392,7 @@ async function storeCreatedBatch(job: BatchLaunchJobRow) {
           landing_url: input.copy.landingUrl,
           thumbnail_url: media.thumbnailUrl ?? file.thumbnailUrl,
           video_id: media.videoId ?? null,
-          raw: buildCreativePayload(group, payload.files, state.media, input.copy, payload.creativeDestination)
+          raw: buildCreativePayload(group, payload.files, state.media, input.copy, payload.creativeDestination, input.productExtension)
         },
         { onConflict: "ad_account_id,meta_creative_id" }
       )

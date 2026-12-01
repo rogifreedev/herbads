@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 
 // Composite transparent surfaces before measuring WCAG text contrast.
-export async function checkTextContrast(page) {
-  const result = await page.evaluate(() => {
+export async function checkTextContrast(page, selector = "body") {
+  const result = await page.evaluate((selector) => {
     const parse = (value) => {
       const numbers = value.match(/[\d.]+/g)?.map(Number) ?? [];
       return [numbers[0] ?? 0, numbers[1] ?? 0, numbers[2] ?? 0, numbers[3] ?? 1];
@@ -12,7 +12,7 @@ export async function checkTextContrast(page) {
       .reduce((sum, n, i) => sum + n * [0.2126, 0.7152, 0.0722][i], 0);
     const failures = [];
     let checked = 0;
-    for (const el of document.querySelectorAll("body *")) {
+    for (const el of document.querySelectorAll(`${selector} *`)) {
       if (!(el instanceof HTMLElement) || el.closest('[disabled], [aria-disabled="true"], [data-nextjs-dev-tools-button], nextjs-portal')) continue;
       const text = [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE).map((n) => n.textContent).join("").trim();
       if (!text && !(el instanceof HTMLInputElement) && !(el instanceof HTMLTextAreaElement)) continue;
@@ -35,8 +35,8 @@ export async function checkTextContrast(page) {
       if (ratio + 0.05 < minimum) failures.push({ text: (text || el.value || el.placeholder).slice(0, 80), ratio: ratio.toFixed(2), className: el.className });
     }
     return { checked, failures };
-  });
-  assert(result.checked > 10, "Contrast check must inspect rendered text");
+  }, selector);
+  assert(result.checked >= (selector === "body" ? 11 : 3), "Contrast check must inspect rendered text");
   assert.deepEqual(result.failures, [], `Insufficient text contrast: ${JSON.stringify(result.failures)}`);
   console.log(`PASS contrast for ${result.checked} rendered text/input elements`);
 }

@@ -178,6 +178,16 @@ beforeEach(() => {
 });
 
 describe("resumable paused batch worker", () => {
+  it("passes the saved catalog opt-in to every creative without activating the adset", async () => {
+    row.payload.input.productExtension = { catalogId: "12345", productSetId: "67890" };
+    for (let i = 0; i < 8; i++) await processBatchLaunch("client", "job");
+    expect(row.status).toBe("completed");
+    const creative = mocks.request.mock.calls.find(([path]) => path.endsWith("/adcreatives"))?.[1];
+    expect(creative).toMatchObject({ creative_sourcing_spec: { associated_product_set_id: "67890" },
+      degrees_of_freedom_spec: { creative_features_spec: { product_extensions: { enroll_status: "OPT_IN" } } } });
+    expect(mocks.request.mock.calls.find(([path]) => path.endsWith("/adsets"))?.[1].status).toBe("PAUSED");
+    expect(writes.find((write) => write.table === "creatives")?.values.raw).toEqual(creative);
+  });
   it.each(["paused", "cancelled", "failed"] as const)("never automatically processes a %s job", async (status) => {
     row.status = status;
     expect((await processBatchLaunch("client", "job")).status).toBe(status);

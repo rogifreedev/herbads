@@ -108,6 +108,7 @@ export type BatchLaunchOptions = Pick<BatchLaunchAccountContext, "campaigns" | "
 export type BatchLaunchContext = BatchLaunchAccountContext & BatchLaunchMedia;
 
 export type BatchLaunchInput = {
+  productExtension?: BatchProductExtension;
   sourceJobId?: string;
   requestId?: string;
   variantLabel?: string;
@@ -122,6 +123,9 @@ export type BatchLaunchInput = {
   copy: BatchLaunchCopy;
   groups: BatchAdGroup[];
 };
+
+export type BatchProductExtension = { catalogId: string; productSetId: string };
+export type BatchCatalogOption = { id: string; name: string; productCount: number | null };
 
 export type BatchUploadedMedia = {
   imageHash?: string;
@@ -148,7 +152,7 @@ export type BatchLaunchState = {
 };
 
 export type BatchLaunchJob = {
-  retryDraft?: Pick<BatchLaunchInput, "campaignId" | "templateId" | "settings" | "copy" | "sourceJobId" | "variantLabel">;
+  retryDraft?: Pick<BatchLaunchInput, "campaignId" | "templateId" | "settings" | "copy" | "sourceJobId" | "variantLabel" | "productExtension">;
   variantNumber?: number;
   variantLabel?: string | null;
   sourceJobId?: string | null;
@@ -171,7 +175,7 @@ export type BatchLaunchJob = {
   retryCount?: number;
 };
 
-export type BatchVariantDraft = Pick<BatchLaunchInput, "accountId" | "folderId" | "campaignId" | "templateId" | "settings" | "copy" | "groups"> & {
+export type BatchVariantDraft = Pick<BatchLaunchInput, "accountId" | "folderId" | "campaignId" | "templateId" | "settings" | "copy" | "groups" | "productExtension"> & {
   sourceJobId: string;
   sourceName: string;
   requestId: string;

@@ -3,6 +3,8 @@ import { budgetMinorUnits, normalizeBatchCurrency } from "@/lib/batch-launch-pla
 import type { BatchLaunchCopy, BatchLaunchIdentities } from "@/lib/batch-launch-types";
 
 export const batchLaunchBlockerTargets = {
+  catalog: "launch-catalog",
+  catalogObjective: "launch-catalog",
   meta: "launch-account",
   currency: "launch-account",
   mediaLoading: "launch-media",
@@ -27,6 +29,9 @@ export const batchLaunchBlockerTargets = {
 } as const;
 
 type Readiness = {
+  productExtensionEnabled?: boolean;
+  productExtensionReady?: boolean;
+  productExtensionSupported?: boolean;
   metaConfigured: boolean;
   mediaReady: boolean;
   mediaError?: string;
@@ -51,6 +56,10 @@ type Readiness = {
 // The displayed reasons and both submit buttons must use the same readiness checks.
 export function getBatchLaunchBlockers(value: Readiness) {
   const reasons: (keyof typeof batchLaunchBlockerTargets)[] = [];
+  if (value.productExtensionEnabled) {
+    if (!value.productExtensionSupported) reasons.push("catalogObjective");
+    if (!value.productExtensionReady) reasons.push("catalog");
+  }
   if (!value.metaConfigured) reasons.push("meta");
   const currency = normalizeBatchCurrency(value.currency);
   if (!currency) reasons.push("currency");

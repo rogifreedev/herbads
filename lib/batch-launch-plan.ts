@@ -4,10 +4,12 @@ import type {
   BatchLaunchCopy,
   BatchLaunchPreset,
   BatchMediaFile,
+  BatchProductExtension,
   BatchUploadedMedia
 } from "@/lib/batch-launch-types";
 import type { BatchTemplate } from "@/lib/batch-launch-types";
 import { MAX_COPY_VARIANTS, copyVariants, normalizeBatchCopy } from "@/lib/batch-launch-copy";
+import { productExtensionCreativeFields } from "@/lib/batch-product-extension";
 
 export function batchAdsetName(folderName: string) {
   return folderName.trim();
@@ -404,8 +406,11 @@ export function buildCreativePayload(
   files: BatchMediaFile[],
   uploaded: Record<string, BatchUploadedMedia>,
   copy: BatchLaunchCopy,
-  destination: { type: "WEBSITE" } | { type: "ON_AD"; leadFormId: string } = { type: "WEBSITE" }
+  destination: { type: "WEBSITE" } | { type: "ON_AD"; leadFormId: string } = { type: "WEBSITE" },
+  productExtension?: BatchProductExtension
 ) {
+  if (productExtension && destination.type !== "WEBSITE")
+    throw new Error("Katalogartikel sind nur fuer Website-Anzeigen verfuegbar.");
   validateCopy(copy);
   copy = normalizeBatchCopy(copy);
   if (group.primaryText?.trim())
@@ -423,7 +428,8 @@ export function buildCreativePayload(
   const file = files.find((item) => item.id === selected[0])!;
   const story: Record<string, unknown> = { page_id: copy.pageId };
   if (copy.instagramId) story.instagram_user_id = copy.instagramId;
-  const base = { name: group.name, object_story_spec: story, url_tags: copy.urlTags };
+  const base = { name: group.name, object_story_spec: story, url_tags: copy.urlTags,
+    ...productExtensionCreativeFields(productExtension) };
   const link = destination.type === "ON_AD" ? "https://fb.me/" : copy.landingUrl;
   const cta = {
     type: copy.callToAction,

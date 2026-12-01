@@ -226,6 +226,8 @@ async function main() {
     let emptyIdentities = false;
     let identityGate = null;
     let mediaRequests = 0;
+    let catalogRequests = 0;
+    let failCatalogs = false;
     let pauseCampaignOnRefresh = false;
     let failMedia = false,
       failOptions = false,
@@ -272,6 +274,20 @@ async function main() {
               ].filter((item) => ids.split(",").includes(String(item.id)))
             : [{ id: 5, name: "Deutsch" }]
         };
+      } else if (url.pathname.endsWith("/launch/catalogs")) {
+        catalogRequests++;
+        if (failCatalogs) return route.fulfill({ status: 403, json: { error: "Test-Katalogzugriff fehlt" } });
+        const catalogId = url.searchParams.get("catalogId");
+        result = catalogId
+          ? { productSets: catalogId === "100" ? [
+              { id: "101", name: "Bestseller", productCount: 12 },
+              { id: "102", name: "Sommer", productCount: 8 },
+              { id: "103", name: "Leeres Set", productCount: 0 }
+            ] : [] }
+          : { catalogs: [
+              { id: "100", name: "Shop-Katalog", productCount: 20 },
+              { id: "200", name: "Weiterer Katalog", productCount: 10 }
+            ] };
       } else if (url.pathname.endsWith("/launch/identities")) {
         if (failIdentities) return route.fulfill({ status: 503, json: { error: "Test-Identitaeten-Ausfall" } });
         const requestedAccount = url.searchParams.get("accountId");
@@ -458,6 +474,42 @@ async function main() {
     assert.equal(await page.locator("#launch-budget").inputValue(), "71");
     assert.equal(await page.locator("#launch-campaign").inputValue(), "789");
     assert(await pausedButton.isEnabled());
+    assert.equal(catalogRequests, 0, "Disabled product extensions do not slow initial loading");
+    await page.locator("#launch-catalog-enabled").check();
+    assert(await pausedButton.isDisabled(), "Catalog opt-in requires both selections");
+    await page.locator('#launch-catalog-id option[value="100"]').waitFor({ state: "attached" });
+    await page.locator("#launch-catalog-id").selectOption("100");
+    await page.locator('#launch-product-set-id option[value="101"]').waitFor({ state: "attached" });
+    assert(await page.locator('#launch-product-set-id option[value="103"]').isDisabled());
+    await page.locator("#launch-product-set-id").selectOption("101");
+    await page.waitForFunction(() => !document.querySelector('#launch-blockers'));
+    assert(await pausedButton.isEnabled());
+    await page.locator("#launch-product-set-id").selectOption("102");
+    await page.waitForFunction(() => !document.querySelector('#launch-blockers'));
+    assert(await pausedButton.isEnabled(), "Changing a valid set remains ready");
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((mode) => document.documentElement.classList.toggle("dark", mode === "dark"), theme);
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.locator("#launch-catalog").scrollIntoViewIfNeeded();
+        await page.screenshot({ path: path.join(output, `catalog-${theme}-${width}.png`) });
+        await checkTextContrast(page, "#launch-catalog");
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Catalog controls fit viewport");
+      }
+    }
+    await page.evaluate((dark) => document.documentElement.classList.toggle("dark", dark), process.env.SMOKE_THEME === "dark");
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.locator("#launch-catalog-id").selectOption("200");
+    assert.equal(await page.locator("#launch-product-set-id").inputValue(), "");
+    assert(await pausedButton.isDisabled(), "Changing catalog clears the old product set");
+    failCatalogs = true;
+    await page.waitForLoadState("networkidle");
+    await page.getByRole("button", { name: "Katalogauswahl aktualisieren", exact: true }).click();
+    await page.getByText("Test-Katalogzugriff fehlt", { exact: true }).waitFor();
+    assert(await pausedButton.isDisabled());
+    await page.locator("#launch-catalog-enabled").uncheck();
+    assert(await pausedButton.isEnabled(), "Turning off catalog products unblocks an ordinary ad");
+    failCatalogs = false;
     await page.locator("#launch-campaign").selectOption("");
     await page.locator("#launch-text").fill(copy.primaryText);
     const expectedName = "Batch 01 - Herbstkampagne";
@@ -511,6 +563,7 @@ async function main() {
     await page.getByRole("button", { name: "Vorlage speichern", exact: true }).click();
     await page.locator('#launch-preset option[value="preset-1"]').waitFor({ state: "attached" });
     const mediaBeforeSwitch = mediaRequests;
+    await page.locator("#launch-catalog-enabled").check();
     delayAccountB = true;
     await page.locator("#launch-account").selectOption("account-b");
     await page.waitForFunction(
@@ -518,6 +571,7 @@ async function main() {
         document.querySelector("#launch-account")?.value === "account-b" &&
         document.querySelectorAll("#launch-preset option").length === 1
     );
+    assert(!(await page.locator("#launch-catalog-enabled").isChecked()), "Account switch resets catalog opt-in");
     await page.locator("#launch-template").click();
     assert.equal(await page.getByRole("group", { name: "Favorisierte Adsets", exact: true }).count(), 0);
     await search.press("Escape");
@@ -646,9 +700,15 @@ async function main() {
       await search.press("Escape");
     }
     await page.getByText("1 pausiertes Adset · 1 aktive Anzeigen · 2 Mediendateien", { exact: true }).waitFor();
+    await page.locator("#launch-catalog-enabled").check();
+    await page.locator('#launch-catalog-id option[value="100"]').waitFor({ state: "attached" });
+    await page.locator("#launch-catalog-id").selectOption("100");
+    await page.locator('#launch-product-set-id option[value="101"]').waitFor({ state: "attached" });
+    await page.locator("#launch-product-set-id").selectOption("101");
     await page.getByRole("button", { name: "Mit pausiertem Adset erstellen", exact: true }).click();
     await page.getByText("Test-Unterbrechung", { exact: true }).waitFor();
     assert.equal(submitted.groups.length, 1);
+    assert.deepEqual(submitted.productExtension, { catalogId: "100", productSetId: "101" });
     assert.equal(submitted.name, expectedName);
     assert.equal(submitted.groups[0].storyFileId, "story");
     assert.equal(submitted.groups[0].primaryText, "Individueller Text nur fuer dieses Motiv.");

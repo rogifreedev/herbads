@@ -14,6 +14,20 @@
     "cancelNotice": "Weitere Schritte werden gestoppt. Ein bereits laufender Meta-Schritt kann noch abgeschlossen werden. Bereits erstellte Objekte werden nicht gelöscht und aktive Anzeigen nicht pausiert. Der Upload kann danach nicht fortgesetzt werden."
   },
   "batchLaunch": {
+    "catalogProducts": {
+      "enabled": "Katalogartikel unter Bild/Video hinzufügen",
+      "catalog": "Katalog",
+      "productSet": "Produktset",
+      "selectCatalog": "Katalog auswählen",
+      "selectSet": "Produktset auswählen",
+      "loading": "Katalogauswahl wird geladen…",
+      "loadError": "Katalogauswahl konnte nicht geladen werden.",
+      "refresh": "Katalogauswahl aktualisieren",
+      "unavailable": "Nicht verfügbar ({id})",
+      "noCatalogs": "Keine zugänglichen Kataloge für dieses Unternehmen gefunden.",
+      "noSets": "Keine Produktsets in diesem Katalog gefunden.",
+      "unsupported": "Katalogartikel benötigen eine Sales- oder Traffic-Kampagne mit Website-Ziel."
+    },
     "createVariant": "Neue Variante",
     "variantTitle": "Batch als neue Variante erstellen",
     "variantSource": "Vorlage",
@@ -40,6 +54,8 @@
     "identityPending": "Wird geprüft: {id}",
     "blockersTitle": "Vor dem Erstellen noch offen:",
     "blockers": {
+      "catalog": "Einen verfügbaren Katalog und ein nicht leeres Produktset auswählen.",
+      "catalogObjective": "Für Katalogartikel eine Sales- oder Traffic-Kampagne mit Website-Ziel auswählen.",
       "currency": "Die Kontowährung fehlt. Bitte die Seite neu laden, um die Kontodaten von Meta zu aktualisieren.",
       "meta": "Die Meta-Verbindung fehlt. Bitte die Kontoeinstellungen prüfen.",
       "mediaLoading": "Die Drive-Medien und Formatpaare werden noch geladen.",

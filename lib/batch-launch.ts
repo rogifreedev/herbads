@@ -3,6 +3,8 @@ import { normalizeBatchCopy } from "@/lib/batch-launch-copy";
 import { canRestartBatch } from "@/lib/batch-launch-retry";
 import { isBatchUuid, originalBatchGroups } from "@/lib/batch-variants";
 import { getLiveBatchIdentities } from "@/lib/meta/batch-identities";
+import { getLiveBatchCatalogs, getLiveBatchProductSets, validateLiveBatchProductExtension } from "@/lib/meta/batch-catalogs";
+import { supportsProductExtension, validateProductExtension } from "@/lib/batch-product-extension";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/service-role";
 import { listBatchMedia } from "@/lib/batch-launch-drive";
 import {
@@ -83,6 +85,7 @@ export function mapLaunchJob(row: BatchLaunchJobRow): BatchLaunchJob {
     ...(canRestartBatch(row, Boolean(row.lease_token))
       ? {
           retryDraft: {
+            productExtension: row.payload.input.productExtension,
             campaignId: row.payload.input.campaignId,
             templateId: row.payload.input.templateId,
             settings: row.payload.input.settings,
@@ -446,9 +449,17 @@ export async function getBatchLaunchIdentities(clientId: string, accountId: stri
   return getLiveBatchIdentities(account.meta_account_id, fresh);
 }
 
+export async function getBatchLaunchCatalogs(clientId: string, accountId: string, catalogId?: string, fresh = false) {
+  const account = await launchAccount(clientId, accountId);
+  return catalogId
+    ? { productSets: await getLiveBatchProductSets(account.meta_account_id, catalogId, fresh) }
+    : { catalogs: await getLiveBatchCatalogs(account.meta_account_id, fresh) };
+}
+
 export async function createBatchLaunch(clientId: string, input: BatchLaunchInput) {
   if (!input || !/^\d+$/.test(input.campaignId) || !/^\d+$/.test(input.templateId))
     throw new Error("Kampagne oder Vorlagen-Adset fehlt.");
+  validateProductExtension(input.productExtension);
   let variantSource: BatchLaunchJobRow | undefined;
   if (input.sourceJobId || input.requestId) {
     if (!isBatchUuid(input.sourceJobId) || !isBatchUuid(input.requestId))
@@ -515,6 +526,9 @@ export async function createBatchLaunch(clientId: string, input: BatchLaunchInpu
   input = { ...input, groups: expandBatchDescriptionVariants(input.groups, input.copy) };
   validateLaunchActivation(input.activate, campaign, input.activationBudget);
   const adsetPayload = buildAdSetPayload(input.name, campaign, template, input.settings, account.currency);
+  if (input.productExtension && !supportsProductExtension(campaign.objective, adsetPayload.destination_type))
+    throw new Error("Katalogartikel benoetigen eine Sales- oder Traffic-Kampagne mit Website-Ziel.");
+  await validateLiveBatchProductExtension(account.meta_account_id, input.productExtension);
   const creativeDestination =
     adsetPayload.destination_type === "ON_AD"
       ? { type: "ON_AD" as const, leadFormId: variantSource?.state.adsetId === input.templateId && variantSource.payload.creativeDestination?.type === "ON_AD"
@@ -629,6 +643,7 @@ export async function getBatchVariantDraft(clientId: string, folderId: string, s
     accountId: source.ad_account_id, folderId,
     campaignId: source.payload.input.campaignId, templateId: source.state.adsetId!, template: variantTemplate(source),
     settings: source.payload.input.settings, copy: normalizeBatchCopy(source.payload.input.copy),
+    productExtension: source.payload.input.productExtension,
     groups: source.payload.sourceGroups ?? originalBatchGroups(source.payload.input.groups, Boolean(source.payload.descriptionVariantsExpanded)),
     files: source.payload.files
   };
