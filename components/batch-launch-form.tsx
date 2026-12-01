@@ -31,6 +31,7 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { BatchTemplateSelect } from "@/components/batch-template-select";
 import { BatchCatalogFields } from "@/components/batch-catalog-fields";
+import { BatchCopyGenerator } from "@/components/batch-copy-generator";
 import { supportsProductExtension } from "@/lib/batch-product-extension";
 import { MAX_COPY_VARIANTS, normalizeBatchCopy } from "@/lib/batch-launch-copy";
 import { batchLaunchBlockerTargets, getBatchLaunchBlockers } from "@/lib/batch-launch-readiness";
@@ -1389,7 +1390,14 @@ export function BatchLaunchForm({
                 value={productExtension} supported={supportsProductExtension(campaign?.objective, template?.raw.destination_type)}
                 onChange={(value) => { setCatalogReady(false); setProductExtension(value); }} onReadyChange={setCatalogReady} />
               <section id="launch-copy" tabIndex={-1} className="space-y-4 border-b border-border pb-6">
-                <h3 className="font-heading text-xl">{t("copy")}</h3>
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="font-heading text-xl">{t("copy")}</h3>
+                  <BatchCopyGenerator key={`${clientId}:${folderId}:${accountId}:${campaignId}`}
+                    endpoint={endpoint} accountId={context.accountId} batchName={context.folder.name}
+                    campaignName={campaign?.name ?? ""} callToAction={copy.callToAction} disabled={copyLoading || saving}
+                    onApply={(generated) => editCopy({ ...copy, ...generated,
+                      primaryText: generated.primaryTexts[0], headline: generated.headlines[0] })} />
+                </div>
                 {copyLoading ? (
                   <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
                     <Loader2 className="h-4 w-4 animate-spin" />

@@ -14,6 +14,23 @@
     "cancelNotice": "I passaggi successivi saranno fermati. Un passaggio Meta già avviato potrebbe completarsi. Gli oggetti creati non vengono eliminati e le inserzioni attive non vengono sospese. Il caricamento non potrà essere ripreso."
   },
   "batchLaunch": {
+    "aiCopy": {
+      "open": "Genera testi con IA", "title": "Testi pubblicitari IA", "briefing": "Brief della campagna (min. 10 caratteri)",
+      "placeholder": "Prodotto, pubblico, vantaggi, offerta e tono desiderato …", "language": "Lingua dei testi",
+      "languages": { "de": "Tedesco", "it": "Italiano", "en": "Inglese", "fr": "Francese", "es": "Spagnolo", "nl": "Olandese" },
+      "generate": "Genera", "regenerate": "Rigenera", "loading": "Generazione dei testi …", "preview": "Bozza",
+      "apply": "Sostituisci testi e titoli", "cancel": "Annulla",
+      "errors": {
+        "invalidInput": "Inserisci un brief da 10 a 5.000 caratteri e seleziona la lingua.",
+        "unauthorized": "La sessione è scaduta. Accedi nuovamente.",
+        "accessDenied": "Nessun accesso a questo account pubblicitario. Ricarica la pagina.",
+        "unavailable": "La generazione IA non è ancora configurata. Verifica l'accesso a OpenRouter.",
+        "providerError": "Il servizio IA non è disponibile al momento. Riprova più tardi.",
+        "timeout": "La risposta IA ha impiegato troppo tempo. Riprova.",
+        "invalidResult": "L'IA non ha restituito cinque testi e titoli completi e distinti. Rigenera i testi.",
+        "busy": "Una generazione è già in corso oppure il servizio IA è occupato. Attendi un momento."
+      }
+    },
     "catalogProducts": {
       "assignedCatalogsUnavailable": "Impossibile caricare i cataloghi assegnati direttamente. L'elenco potrebbe essere incompleto.",
       "ownedCatalogsUnavailable": "Impossibile caricare i cataloghi di proprietà dell'azienda dell'account. Gli altri cataloghi disponibili restano selezionabili.",

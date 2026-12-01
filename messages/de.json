@@ -14,6 +14,23 @@
     "cancelNotice": "Weitere Schritte werden gestoppt. Ein bereits laufender Meta-Schritt kann noch abgeschlossen werden. Bereits erstellte Objekte werden nicht gelöscht und aktive Anzeigen nicht pausiert. Der Upload kann danach nicht fortgesetzt werden."
   },
   "batchLaunch": {
+    "aiCopy": {
+      "open": "Texte mit KI generieren", "title": "KI-Anzeigentexte", "briefing": "Kampagnen-Briefing (mind. 10 Zeichen)",
+      "placeholder": "Produkt, Zielgruppe, Vorteile, Angebot und gewünschter Ton …", "language": "Textsprache",
+      "languages": { "de": "Deutsch", "it": "Italienisch", "en": "Englisch", "fr": "Französisch", "es": "Spanisch", "nl": "Niederländisch" },
+      "generate": "Generieren", "regenerate": "Neu generieren", "loading": "Texte werden generiert …", "preview": "Entwurf",
+      "apply": "Texte und Headlines ersetzen", "cancel": "Abbrechen",
+      "errors": {
+        "invalidInput": "Bitte ein Briefing mit 10 bis 5.000 Zeichen und eine Textsprache angeben.",
+        "unauthorized": "Deine Sitzung ist abgelaufen. Bitte erneut anmelden.",
+        "accessDenied": "Kein Zugriff auf dieses Werbekonto. Bitte die Seite neu laden.",
+        "unavailable": "Die KI-Textgenerierung ist noch nicht konfiguriert. Bitte den OpenRouter-Zugang prüfen.",
+        "providerError": "Der KI-Dienst ist momentan nicht verfügbar. Bitte später erneut versuchen.",
+        "timeout": "Die KI-Antwort hat zu lange gedauert. Bitte erneut versuchen.",
+        "invalidResult": "Die KI hat keine fünf vollständigen, unterschiedlichen Texte und Headlines geliefert. Bitte erneut generieren.",
+        "busy": "Es läuft bereits eine Generierung oder der KI-Dienst ist ausgelastet. Bitte kurz warten."
+      }
+    },
     "catalogProducts": {
       "assignedCatalogsUnavailable": "Direkt zugewiesene Kataloge konnten nicht geladen werden. Die Auswahl ist möglicherweise unvollständig.",
       "ownedCatalogsUnavailable": "Eigene Kataloge des Konto-Unternehmens konnten nicht geladen werden. Andere verfügbare Kataloge bleiben auswählbar.",

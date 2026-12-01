@@ -229,6 +229,11 @@ async function main() {
     let catalogRequests = 0;
     let failCatalogs = false;
     let catalogWarnings = [];
+    let failAiCopy = false;
+    let aiCopyGate = null;
+    const aiCopyRequests = [];
+    const aiCopy = { primaryTexts: Array.from({ length: 5 }, (_, i) => `Testo della campagna ${i + 1}`),
+      headlines: Array.from({ length: 5 }, (_, i) => `Titolo della campagna ${i + 1}`) };
     let pauseCampaignOnRefresh = false;
     let failMedia = false,
       failOptions = false,
@@ -275,6 +280,12 @@ async function main() {
               ].filter((item) => ids.split(",").includes(String(item.id)))
             : [{ id: 5, name: "Deutsch" }]
         };
+      } else if (url.pathname.endsWith("/launch/generate-copy")) {
+        aiCopyRequests.push(request.postDataJSON());
+        if (failAiCopy) return route.fulfill({ status: 502, json: { errorCode: "providerError" } });
+        const gate = aiCopyGate;
+        if (gate) { gate.started(); await gate.promise; }
+        result = aiCopy;
       } else if (url.pathname.endsWith("/launch/catalogs")) {
         catalogRequests++;
         if (failCatalogs) return route.fulfill({ status: 403, json: { error: "Test-Katalogzugriff fehlt" } });
@@ -515,6 +526,86 @@ async function main() {
     assert(await pausedButton.isEnabled(), "Turning off catalog products unblocks an ordinary ad");
     failCatalogs = false;
     catalogWarnings = [];
+    const aiTrigger = page.getByRole("button", { name: "Texte mit KI generieren", exact: true });
+    const originalText = await page.locator("#launch-text").inputValue();
+    const originalHeadline = await page.locator("#launch-headline").inputValue();
+    const originalDescription = await page.locator("#launch-description").inputValue();
+    const originalLanding = await page.locator("#launch-landingUrl").inputValue();
+    await aiTrigger.click();
+    const aiDialog = page.getByRole("dialog", { name: "KI-Anzeigentexte", exact: true });
+    const aiGenerate = aiDialog.getByRole("button", { name: "Generieren", exact: true });
+    assert(await aiGenerate.isDisabled());
+    await page.locator("#ai-copy-briefing").fill("Geschenkpakete mit Apfelsaft aus Suedtirol. Freundlicher Ton, ohne Rabatt.");
+    await page.locator("#ai-copy-language").selectOption("it");
+    failAiCopy = true;
+    await aiGenerate.click();
+    await aiDialog.getByRole("alert").waitFor();
+    assert.equal(await page.locator("#launch-text").inputValue(), originalText);
+    failAiCopy = false;
+    await aiGenerate.click();
+    await page.locator("#ai-copy-primaryTexts-4").waitFor();
+    assert.equal(aiCopyRequests.at(-1).language, "it");
+    assert.equal(aiCopyRequests.at(-1).accountId, "account-a");
+    assert.equal(await page.locator("#launch-headline").inputValue(), originalHeadline, "Preview never overwrites live form fields");
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((mode) => document.documentElement.classList.toggle("dark", mode === "dark"), theme);
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(250);
+        await page.screenshot({ path: path.join(output, `ai-copy-${theme}-${width}.png`), animations: "disabled" });
+        await checkTextContrast(page, "#batch-copy-generator");
+        const fits = await aiDialog.evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight && el.scrollWidth <= el.clientWidth + 1;
+        });
+        assert(fits, `AI copy dialog fits ${theme} ${width}`);
+      }
+    }
+    await page.evaluate((dark) => document.documentElement.classList.toggle("dark", dark), process.env.SMOKE_THEME === "dark");
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await aiDialog.getByRole("button", { name: "Abbrechen", exact: true }).click();
+    assert.equal(await page.locator("#launch-text").inputValue(), originalText, "Cancel preserves existing copy");
+    await aiTrigger.click();
+    await page.locator("#ai-copy-primaryTexts-0").fill("Von Hand angepasster KI-Text.");
+    await page.locator("#ai-copy-headlines-0").fill("");
+    const applyAiCopy = aiDialog.getByRole("button", { name: "Texte und Headlines ersetzen", exact: true });
+    assert(await applyAiCopy.isDisabled(), "Incomplete drafts cannot overwrite existing texts");
+    await page.locator("#ai-copy-headlines-0").fill("Von Hand angepasste Headline");
+    await applyAiCopy.click();
+    assert.equal(await page.locator("#launch-text").inputValue(), "Von Hand angepasster KI-Text.");
+    assert.equal(await page.locator("#launch-headline").inputValue(), "Von Hand angepasste Headline");
+    for (let i = 1; i < 5; i++) {
+      assert.equal(await page.locator(`#launch-text-${i + 1}`).inputValue(), aiCopy.primaryTexts[i]);
+      assert.equal(await page.locator(`#launch-headline-${i + 1}`).inputValue(), aiCopy.headlines[i]);
+    }
+    assert.equal(await page.locator("#launch-description").inputValue(), originalDescription);
+    assert.equal(await page.locator("#launch-landingUrl").inputValue(), originalLanding);
+    console.log("PASS AI draft preview, edits, apply and preserved launch settings");
+    let releaseAi, aiStarted;
+    const aiStartedPromise = new Promise((resolve) => { aiStarted = resolve; });
+    aiCopyGate = { started: aiStarted, promise: new Promise((resolve) => { releaseAi = resolve; }) };
+    await aiTrigger.click();
+    await page.locator("#ai-copy-briefing").fill("Ein anderes Kampagnenbriefing fuer den Abbruchtest.");
+    await aiGenerate.click();
+    await Promise.race([aiStartedPromise, new Promise((_, reject) => {
+      setTimeout(() => reject(new Error("AI cancellation request did not start")), 10_000).unref();
+    })]);
+    assert(await aiGenerate.isDisabled());
+    await aiDialog.getByRole("button", { name: "Abbrechen", exact: true }).click();
+    releaseAi();
+    aiCopyGate = null;
+    await page.waitForLoadState("networkidle");
+    await aiTrigger.click();
+    assert.equal(await page.locator("#ai-copy-primaryTexts-0").count(), 0, "Cancelled generation cannot restore a stale draft");
+    await aiDialog.getByRole("button", { name: "Abbrechen", exact: true }).click();
+    assert.equal(await page.locator("#launch-text").inputValue(), "Von Hand angepasster KI-Text.");
+    console.log("PASS AI cancellation discards late results");
+    // Keep the remaining launch scenarios independent of generated fixture copy.
+    for (let i = 0; i < 5; i++) {
+      await page.locator(`#launch-text${i ? `-${i + 1}` : ""}`).fill(i ? "" : originalText);
+      await page.locator(`#launch-headline${i ? `-${i + 1}` : ""}`).fill(i ? "" : originalHeadline);
+    }
     await page.locator("#launch-campaign").selectOption("");
     await page.locator("#launch-text").fill(copy.primaryText);
     const expectedName = "Batch 01 - Herbstkampagne";
@@ -581,7 +672,9 @@ async function main() {
     assert.equal(await page.getByRole("group", { name: "Favorisierte Adsets", exact: true }).count(), 0);
     await search.press("Escape");
     await page.waitForFunction(() => document.activeElement?.id === "launch-template");
-    await accountBRequested;
+    await Promise.race([accountBRequested, new Promise((_, reject) => {
+      setTimeout(() => reject(new Error("Account B request did not start")), 10_000).unref();
+    })]);
     await page.locator("#launch-account").selectOption("account-a");
     await page.locator('#launch-preset option[value="preset-1"]').waitFor({ state: "attached" });
     releaseAccountB();
@@ -1107,7 +1200,9 @@ async function main() {
     });
     identityGate = { accountId: "account-b", promise: heldIdentity, started: identityStarted };
     await page.locator("#launch-account").selectOption("account-b");
-    await identityRequested;
+    await Promise.race([identityRequested, new Promise((_, reject) => {
+      setTimeout(() => reject(new Error("Identity request did not start")), 10_000).unref();
+    })]);
     assert(await page.locator("#launch-pageId").isDisabled(), "Old account identities are not usable while switching");
     await page.locator("#launch-account").selectOption("account-a");
     await page.locator('#launch-pageId option[value="123"]:not([disabled])').waitFor({ state: "attached" });

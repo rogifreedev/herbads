@@ -1,6 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
-let fetcher: ReturnType<typeof vi.fn>;
+let fetcher: ReturnType<typeof vi.fn<(url: URL, options?: RequestInit) => Promise<Response>>>;
 beforeEach(() => {
   vi.resetModules();
   vi.stubEnv("META_SYSTEM_USER_ACCESS_TOKEN", "test-token");
@@ -38,7 +38,7 @@ describe("account-scoped catalog discovery", () => {
     await expect(validateLiveBatchProductExtension("act_111", { catalogId: "100", productSetId: "101" })).resolves.toBeUndefined();
     await expect(validateLiveBatchProductExtension("act_111", { catalogId: "100", productSetId: "102" })).rejects.toThrow(/keine Produkte/);
     await expect(validateLiveBatchProductExtension("act_111", { catalogId: "100", productSetId: "999" })).rejects.toThrow(/gehoert nicht/);
-    expect(fetcher.mock.calls.every(([, options]) => options.method === "GET")).toBe(true);
+    expect(fetcher.mock.calls.every(([, options]) => options?.method === "GET")).toBe(true);
   });
   it("makes no calls for disabled catalog products", async () => {
     const { validateLiveBatchProductExtension } = await import("@/lib/meta/batch-catalogs");
