@@ -130,7 +130,7 @@ async function main() {
     id: sourceId, client_id: "test-client", ad_account_id: "account-a", drive_folder_id: "folder", meta_campaign_id: "789",
     name: "Batch 01 - Herbstkampagne", status: "completed", variant_number: 1, lease_token: null, lease_until: null,
     updated_at: "2026-11-23T10:00:00Z", error: null, state: { adsetId: "100", step: "done", media: {}, ads: {}, activated: true },
-    payload: { input: { accountId: "account-a", folderId: "folder", campaignId: "789", templateId: "9789", activate: true,
+    payload: { input: { accountId: "account-a", folderId: "folder", campaignId: "789", templateId: "9789", activate: true, aiDisclosure: true,
       settings: { dailyBudget: "83", countries: ["DE", "AT"], locales: [{ id: 5, name: "Deutsch" }] },
       copy: variantCopy, groups: initialGroups }, files, metaAccountId: "act_111", campaign: fixture().campaigns[0],
       adsetPayload: fixture().templates[0].raw }
@@ -487,6 +487,7 @@ async function main() {
     assert.equal(await page.locator("#launch-campaign").inputValue(), "789");
     assert(await pausedButton.isEnabled());
     assert.equal(catalogRequests, 0, "Disabled product extensions do not slow initial loading");
+    assert(!(await page.locator("#launch-ai-disclosure").isChecked()), "AI media disclosure is opt-in");
     catalogWarnings = ["ownedCatalogsUnavailable", "sharedCatalogsUnavailable"];
     await page.locator("#launch-catalog-enabled").check();
     assert(await pausedButton.isDisabled(), "Catalog opt-in requires both selections");
@@ -509,6 +510,9 @@ async function main() {
         await page.locator("#launch-catalog").scrollIntoViewIfNeeded();
         await page.screenshot({ path: path.join(output, `catalog-${theme}-${width}.png`) });
         await checkTextContrast(page, "#launch-catalog");
+        await page.locator("#launch-ai-media").scrollIntoViewIfNeeded();
+        await page.screenshot({ path: path.join(output, `ai-disclosure-${theme}-${width}.png`) });
+        await checkTextContrast(page, "#launch-ai-media");
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Catalog controls fit viewport");
       }
     }
@@ -573,6 +577,7 @@ async function main() {
     assert(await applyAiCopy.isDisabled(), "Incomplete drafts cannot overwrite existing texts");
     await page.locator("#ai-copy-headlines-0").fill("Von Hand angepasste Headline");
     await applyAiCopy.click();
+    assert(!(await page.locator("#launch-ai-disclosure").isChecked()), "AI copy does not declare AI-generated media");
     assert.equal(await page.locator("#launch-text").inputValue(), "Von Hand angepasster KI-Text.");
     assert.equal(await page.locator("#launch-headline").inputValue(), "Von Hand angepasste Headline");
     for (let i = 1; i < 5; i++) {
@@ -660,6 +665,7 @@ async function main() {
     await page.locator('#launch-preset option[value="preset-1"]').waitFor({ state: "attached" });
     const mediaBeforeSwitch = mediaRequests;
     await page.locator("#launch-catalog-enabled").check();
+    await page.locator("#launch-ai-disclosure").check();
     delayAccountB = true;
     await page.locator("#launch-account").selectOption("account-b");
     await page.waitForFunction(
@@ -668,6 +674,7 @@ async function main() {
         document.querySelectorAll("#launch-preset option").length === 1
     );
     assert(!(await page.locator("#launch-catalog-enabled").isChecked()), "Account switch resets catalog opt-in");
+    assert(!(await page.locator("#launch-ai-disclosure").isChecked()), "Account switch resets AI media disclosure");
     await page.locator("#launch-template").click();
     assert.equal(await page.getByRole("group", { name: "Favorisierte Adsets", exact: true }).count(), 0);
     await search.press("Escape");
@@ -807,6 +814,7 @@ async function main() {
     await page.getByText("Test-Unterbrechung", { exact: true }).waitFor();
     assert.equal(submitted.groups.length, 1);
     assert.deepEqual(submitted.productExtension, { catalogId: "100", productSetId: "101" });
+    assert.equal(submitted.aiDisclosure, false);
     assert.equal(submitted.name, expectedName);
     assert.equal(submitted.groups[0].storyFileId, "story");
     assert.equal(submitted.groups[0].primaryText, "Individueller Text nur fuer dieses Motiv.");
@@ -1236,6 +1244,7 @@ async function main() {
       fileCount: 2,
       updatedAt: new Date().toISOString(),
       retryDraft: {
+        aiDisclosure: true,
         campaignId: "789",
         templateId: "9789",
         settings: { dailyBudget: "83", countries: ["IT"], locales: [{ id: 5, name: "Deutsch" }] },
@@ -1264,6 +1273,7 @@ async function main() {
     await page.locator("#launch-campaign").waitFor();
     assert.equal(await page.locator("#launch-campaign").inputValue(), "789");
     assert.equal(await page.locator("#launch-budget").inputValue(), "83");
+    assert(await page.locator("#launch-ai-disclosure").isChecked(), "Retry restores AI disclosure");
     assert(await page.getByRole("checkbox", { name: "Italien", exact: true }).isChecked());
     assert.equal(await page.locator("#launch-text-5").inputValue(), variantCopy.primaryTexts[4]);
     assert.equal(await page.locator("#launch-headline-5").inputValue(), variantCopy.headlines[4]);
@@ -1284,6 +1294,7 @@ async function main() {
     await page.getByText("Adset pausiert erstellt", { exact: true }).waitFor();
     assert.equal(submitted.activate, false, "Old activation choice is never silently reused");
     assert.equal(submitted.campaignId, cancelledJob.campaignId);
+    assert.equal(submitted.aiDisclosure, true);
     assert.equal(submitted.copy.instagramId, "457");
     assert.equal(submitted.copy.primaryTexts[4], variantCopy.primaryTexts[4]);
     assert.equal(job.id, "job-1", "A separate job is created; cancelled history is not resumed");
@@ -1532,6 +1543,7 @@ async function main() {
     const variantRequestId = new URL(page.url()).searchParams.get("requestId");
     assert(variantRequestId, "Server assigns a stable request key before showing the form");
     assert(await page.locator("#launch-account").isDisabled(), "A version retains the source account");
+    assert(await page.locator("#launch-ai-disclosure").isChecked(), "A version preserves the source disclosure");
     assert.equal(await page.locator("#launch-budget").inputValue(), "83");
     assert.equal(await page.locator("#launch-text-5").inputValue(), variantCopy.primaryTexts[4]);
     assert.equal(await page.locator("#launch-headline-5").inputValue(), variantCopy.headlines[4]);
@@ -1554,6 +1566,7 @@ async function main() {
     await page.getByText("In Warteschlange", { exact: true }).waitFor();
     assert.equal(creationRequests, beforeVariant + 1);
     assert.equal(submitted.sourceJobId, sourceId);
+    assert.equal(submitted.aiDisclosure, true);
     assert.equal(submitted.requestId, variantRequestId);
     assert.equal(submitted.activate, false);
     assert.equal(submitted.copy.landingUrl, "https://example.com/new-landing");

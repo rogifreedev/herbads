@@ -213,6 +213,18 @@ describe("bounded Drive transfers", () => {
 });
 
 describe("Meta write safety", () => {
+  it("scopes the disclosure API version to individual requests", async () => {
+    const fetch = vi.fn().mockImplementation(async () => Response.json({ id: "123" }));
+    vi.stubGlobal("fetch", fetch);
+    await metaLaunchRequest("act_111/adcreatives", {}, false, "v27.0");
+    await metaLaunchRequest("123?fields=id", undefined, false, "v27.0");
+    await metaLaunchRequest("act_111/adsets", { status: "PAUSED" });
+    expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://graph.facebook.com/v27.0/act_111/adcreatives",
+      "https://graph.facebook.com/v27.0/123?fields=id",
+      "https://graph.facebook.com/v25.0/act_111/adsets"
+    ]);
+  });
   it("puts the token only in the authorization header and uses the video host", async () => {
     const fetch = vi.fn().mockResolvedValue(Response.json({ id: "123" }));
     vi.stubGlobal("fetch", fetch);

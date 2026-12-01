@@ -159,6 +159,7 @@ export function BatchLaunchForm({
   const [templateId, setTemplateId] = useState("");
   const [activate, setActivate] = useState(false);
   const [productExtension, setProductExtension] = useState<BatchProductExtension>();
+  const [aiDisclosure, setAiDisclosure] = useState(false);
   const [catalogReady, setCatalogReady] = useState(false);
   const [confirmActivation, setConfirmActivation] = useState(false);
   const [identityState, setIdentityState] = useState<{
@@ -254,6 +255,7 @@ export function BatchLaunchForm({
         copyEdits.current = 0;
         setActivate(false);
         setProductExtension(variantDraft?.productExtension);
+        setAiDisclosure(variantDraft?.aiDisclosure === true);
         setCatalogReady(false);
         setConfirmActivation(false);
         setPresetId("");
@@ -700,6 +702,7 @@ export function BatchLaunchForm({
           settings: { dailyBudget, countries, locales: namedLocales },
           copy,
           productExtension,
+          aiDisclosure,
           groups
         })
       });
@@ -738,6 +741,7 @@ export function BatchLaunchForm({
     setLocales(draft.settings.locales);
     setCopy(copyFields(draft.copy));
     setProductExtension(draft.productExtension);
+    setAiDisclosure(draft.aiDisclosure === true);
     setCatalogReady(false);
     copyEdits.current++;
     setCopyRequest(null);
@@ -1389,6 +1393,19 @@ export function BatchLaunchForm({
               <BatchCatalogFields key={`${clientId}:${optionsAccountId}`} endpoint={endpoint} accountId={optionsAccountId}
                 value={productExtension} supported={supportsProductExtension(campaign?.objective, template?.raw.destination_type)}
                 onChange={(value) => { setCatalogReady(false); setProductExtension(value); }} onReadyChange={setCatalogReady} />
+              <section id="launch-ai-media" className="space-y-2 border-b border-border pb-6">
+                <Label htmlFor="launch-ai-disclosure" className="flex cursor-pointer items-start gap-3 text-base leading-6">
+                  <input id="launch-ai-disclosure" type="checkbox" checked={aiDisclosure} disabled={saving}
+                    aria-describedby="launch-ai-disclosure-note" className="mt-1 h-4 w-4 shrink-0 accent-primary"
+                    onChange={(event) => setAiDisclosure(event.target.checked)} />
+                  {t("aiDisclosure.label")}
+                </Label>
+                <p id="launch-ai-disclosure-note" className="pl-7 text-sm text-muted-foreground">
+                  {t("aiDisclosure.note")} {" "}
+                  <a href="https://www.facebook.com/business/help/1009525374368348" target="_blank" rel="noopener noreferrer"
+                    className="underline underline-offset-2 hover:text-foreground">{t("aiDisclosure.about")}</a>
+                </p>
+              </section>
               <section id="launch-copy" tabIndex={-1} className="space-y-4 border-b border-border pb-6">
                 <div className="flex items-center justify-between gap-3">
                   <h3 className="font-heading text-xl">{t("copy")}</h3>

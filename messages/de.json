@@ -31,6 +31,11 @@
         "busy": "Es läuft bereits eine Generierung oder der KI-Dienst ist ausgelastet. Bitte kurz warten."
       }
     },
+    "aiDisclosure": {
+      "label": "Alle Anzeigen im Batch enthalten mit KI erstellte oder bearbeitete Medien",
+      "note": "Meta kann den Anzeigen ein KI-Info-Label hinzufügen.",
+      "about": "Über KI-Transparenz"
+    },
     "catalogProducts": {
       "assignedCatalogsUnavailable": "Direkt zugewiesene Kataloge konnten nicht geladen werden. Die Auswahl ist möglicherweise unvollständig.",
       "ownedCatalogsUnavailable": "Eigene Kataloge des Konto-Unternehmens konnten nicht geladen werden. Andere verfügbare Kataloge bleiben auswählbar.",

@@ -133,6 +133,16 @@ afterEach(() => {
 });
 
 describe("batch creation defaults", () => {
+  it.each([true, false])("persists the selected AI disclosure value (%s)", async (aiDisclosure) => {
+    await createBatchLaunch("client", { ...launchInput, aiDisclosure });
+    expect(mocks.insert.mock.calls[0][0].payload.input.aiDisclosure).toBe(aiDisclosure);
+  });
+  it("rejects a string disclosure before accessing accounts or media", async () => {
+    await expect(createBatchLaunch("client", { ...launchInput, aiDisclosure: "false" as unknown as boolean }))
+      .rejects.toThrow(/KI-Medienkennzeichnung/);
+    expect(mocks.media).not.toHaveBeenCalled();
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
   it("checks the catalog before queueing and persists the opt-in without changing adset optimization", async () => {
     const productExtension = { catalogId: "12345", productSetId: "67890" };
     await createBatchLaunch("client", { ...launchInput, productExtension });
@@ -241,12 +251,13 @@ describe("batch creation defaults", () => {
   });
   it("returns a whitelisted editable draft without reusing any Meta state or activation", () => {
     const row = previous("cancelled");
-    row.payload.input = { ...launchInput, activate: true };
+    row.payload.input = { ...launchInput, activate: true, aiDisclosure: true };
     expect(mapLaunchJob(row).retryDraft).toEqual({
       campaignId: launchInput.campaignId,
       templateId: launchInput.templateId,
       settings: launchInput.settings,
-      copy: expect.objectContaining(launchInput.copy)
+      copy: expect.objectContaining(launchInput.copy),
+      aiDisclosure: true
     });
     expect(mapLaunchJob({ ...row, lease_token: "still-running" }).retryDraft).toBeUndefined();
     expect(mapLaunchJob(previous("review")).retryDraft).toBeUndefined();
@@ -455,8 +466,10 @@ describe("intentional batch variants", () => {
   });
   it("copies saved fields without inheriting activation or remote upload state", async () => {
     variantSource!.payload.input.productExtension = { catalogId: "12345", productSetId: "67890" };
+    variantSource!.payload.input.aiDisclosure = true;
     const draft = await getBatchVariantDraft("client", "folder", sourceId, requestId);
     expect(draft.productExtension).toEqual({ catalogId: "12345", productSetId: "67890" });
+    expect(draft.aiDisclosure).toBe(true);
     expect(draft).toMatchObject({ sourceJobId: sourceId, requestId, nextVersion: 3, templateId: "100", settings: launchInput.settings, copy: launchInput.copy });
     expect(draft).not.toHaveProperty("activate");
     expect(draft).not.toHaveProperty("state");

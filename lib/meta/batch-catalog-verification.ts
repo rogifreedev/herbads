@@ -1,6 +1,7 @@
 import "server-only";
 import { getBatchLaunchJob, launchAccount } from "@/lib/batch-launch";
 import { buildCreativePayload } from "@/lib/batch-launch-plan";
+import { AI_DISCLOSURE_API_VERSION } from "@/lib/batch-ai-disclosure";
 import { CATALOG_CREATIVE_FIELDS, inspectProductExtensionCreative, type MetaProductExtensionCreative } from "@/lib/batch-product-extension";
 import { metaLaunchRequest } from "@/lib/meta/batch-launch";
 
@@ -27,11 +28,14 @@ export async function inspectBatchCatalogCreative(clientId: string, jobId: strin
   let validation: { success: boolean; error?: string } | undefined;
   if (validate) {
     try {
-      const result = await metaLaunchRequest<{ success?: boolean }>(`act_${accountId}/adcreatives`, {
-        ...buildCreativePayload(group, files, job.state.media, input.copy, creativeDestination, expected),
+      const values = {
+        ...buildCreativePayload(group, files, job.state.media, input.copy, creativeDestination, expected, input.aiDisclosure),
         // Never allow this diagnostic to create or edit an object.
         execution_options: ["validate_only"]
-      });
+      };
+      const result = input.aiDisclosure
+        ? await metaLaunchRequest<{ success?: boolean }>(`act_${accountId}/adcreatives`, values, false, AI_DISCLOSURE_API_VERSION)
+        : await metaLaunchRequest<{ success?: boolean }>(`act_${accountId}/adcreatives`, values);
       validation = { success: result.success === true };
     } catch (error) {
       validation = { success: false, error: error instanceof Error ? error.message : "Meta-Validierung fehlgeschlagen." };

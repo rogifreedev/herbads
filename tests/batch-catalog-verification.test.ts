@@ -56,6 +56,17 @@ describe("read-only catalog inspection", () => {
     expect(mocks.request).toHaveBeenCalledTimes(1);
     expect(mocks.request.mock.calls[0][1]).toBeUndefined();
   });
+  it("includes saved AI disclosure in validate-only requests without publishing", async () => {
+    const row = job(); row.payload.input.aiDisclosure = true;
+    mocks.job.mockResolvedValue(row);
+    mocks.request.mockResolvedValueOnce({ id: "300", account_id: "111", adset_id: "100", creative: { id: "201" } })
+      .mockResolvedValueOnce({ success: true });
+    expect((await inspectBatchCatalogCreative("client", "job", 0, true)).validation?.success).toBe(true);
+    expect(mocks.request.mock.calls[1]).toEqual(["act_111/adcreatives", expect.objectContaining({
+      generative_asset_spec: { transparency_metadata: { self_disclosure: "OPT_IN" } },
+      execution_options: ["validate_only"]
+    }), false, "v27.0"]);
+  });
   it.each([-1, 0.5, 1, NaN])("rejects invalid group index %s before contacting Meta", async (index) => {
     await expect(inspectBatchCatalogCreative("client", "job", index)).rejects.toThrow();
     expect(mocks.request).not.toHaveBeenCalled();

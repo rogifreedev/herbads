@@ -10,6 +10,7 @@ import type {
 import type { BatchTemplate } from "@/lib/batch-launch-types";
 import { MAX_COPY_VARIANTS, copyVariants, normalizeBatchCopy } from "@/lib/batch-launch-copy";
 import { productExtensionCreativeFields } from "@/lib/batch-product-extension";
+import { aiDisclosureCreativeFields } from "@/lib/batch-ai-disclosure";
 
 export function batchAdsetName(folderName: string) {
   return folderName.trim();
@@ -407,7 +408,8 @@ export function buildCreativePayload(
   uploaded: Record<string, BatchUploadedMedia>,
   copy: BatchLaunchCopy,
   destination: { type: "WEBSITE" } | { type: "ON_AD"; leadFormId: string } = { type: "WEBSITE" },
-  productExtension?: BatchProductExtension
+  productExtension?: BatchProductExtension,
+  aiDisclosure?: boolean
 ) {
   if (productExtension && destination.type !== "WEBSITE")
     throw new Error("Katalogartikel sind nur fuer Website-Anzeigen verfuegbar.");
@@ -429,7 +431,7 @@ export function buildCreativePayload(
   const story: Record<string, unknown> = { page_id: copy.pageId };
   if (copy.instagramId) story.instagram_user_id = copy.instagramId;
   const base = { name: group.name, object_story_spec: story, url_tags: copy.urlTags,
-    ...productExtensionCreativeFields(productExtension) };
+    ...productExtensionCreativeFields(productExtension), ...aiDisclosureCreativeFields(aiDisclosure) };
   const link = destination.type === "ON_AD" ? "https://fb.me/" : copy.landingUrl;
   const cta = {
     type: copy.callToAction,

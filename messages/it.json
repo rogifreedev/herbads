@@ -31,6 +31,11 @@
         "busy": "Una generazione è già in corso oppure il servizio IA è occupato. Attendi un momento."
       }
     },
+    "aiDisclosure": {
+      "label": "Tutte le inserzioni del batch contengono contenuti multimediali creati o modificati con l'IA",
+      "note": "Meta potrebbe aggiungere un'etichetta con informazioni sull'IA alle inserzioni.",
+      "about": "Informazioni sulla trasparenza dell'IA"
+    },
     "catalogProducts": {
       "assignedCatalogsUnavailable": "Impossibile caricare i cataloghi assegnati direttamente. L'elenco potrebbe essere incompleto.",
       "ownedCatalogsUnavailable": "Impossibile caricare i cataloghi di proprietà dell'azienda dell'account. Gli altri cataloghi disponibili restano selezionabili.",

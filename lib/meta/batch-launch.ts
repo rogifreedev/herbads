@@ -26,9 +26,10 @@ export function isMetaRateLimitError(error: unknown) {
 export async function metaLaunchRequest<T>(
   path: string,
   data?: Record<string, unknown> | FormData,
-  video = false
+  video = false,
+  apiVersion?: string
 ): Promise<T> {
-  const version = process.env.META_API_VERSION?.trim() || "v25.0";
+  const version = apiVersion ?? (process.env.META_API_VERSION?.trim() || "v25.0");
   if (!/^v\d+\.\d+$/.test(version)) throw new Error("Ungueltige Meta API Version.");
   const url = new URL(`https://${video ? "graph-video" : "graph"}.facebook.com/${version}/${path}`);
   let response: Response;

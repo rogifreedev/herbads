@@ -1,5 +1,6 @@
 import "server-only";
 import { normalizeBatchCopy } from "@/lib/batch-launch-copy";
+import { validateAiDisclosure } from "@/lib/batch-ai-disclosure";
 import { canRestartBatch } from "@/lib/batch-launch-retry";
 import { isBatchUuid, originalBatchGroups } from "@/lib/batch-variants";
 import { getLiveBatchIdentities } from "@/lib/meta/batch-identities";
@@ -85,6 +86,7 @@ export function mapLaunchJob(row: BatchLaunchJobRow): BatchLaunchJob {
     ...(canRestartBatch(row, Boolean(row.lease_token))
       ? {
           retryDraft: {
+            aiDisclosure: row.payload.input.aiDisclosure,
             productExtension: row.payload.input.productExtension,
             campaignId: row.payload.input.campaignId,
             templateId: row.payload.input.templateId,
@@ -460,6 +462,7 @@ export async function createBatchLaunch(clientId: string, input: BatchLaunchInpu
   if (!input || !/^\d+$/.test(input.campaignId) || !/^\d+$/.test(input.templateId))
     throw new Error("Kampagne oder Vorlagen-Adset fehlt.");
   validateProductExtension(input.productExtension);
+  validateAiDisclosure(input.aiDisclosure);
   let variantSource: BatchLaunchJobRow | undefined;
   if (input.sourceJobId || input.requestId) {
     if (!isBatchUuid(input.sourceJobId) || !isBatchUuid(input.requestId))
@@ -643,6 +646,7 @@ export async function getBatchVariantDraft(clientId: string, folderId: string, s
     campaignId: source.payload.input.campaignId, templateId: source.state.adsetId!, template: variantTemplate(source),
     settings: source.payload.input.settings, copy: normalizeBatchCopy(source.payload.input.copy),
     productExtension: source.payload.input.productExtension,
+    aiDisclosure: source.payload.input.aiDisclosure,
     groups: source.payload.sourceGroups ?? originalBatchGroups(source.payload.input.groups, Boolean(source.payload.descriptionVariantsExpanded)),
     files: source.payload.files
   };

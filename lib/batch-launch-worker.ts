@@ -6,6 +6,7 @@ import { downloadBatchMedia } from "@/lib/batch-launch-drive";
 import { isRetryableDriveDownloadError } from "@/lib/batch-drive-download";
 import { prepareBatchImage } from "@/lib/batch-image-upload";
 import { buildCreativePayload, expandBatchDescriptionVariants, validateLaunchActivation } from "@/lib/batch-launch-plan";
+import { AI_DISCLOSURE_API_VERSION, AI_DISCLOSURE_CREATIVE_FIELDS, hasAiDisclosure, type MetaAiDisclosureCreative } from "@/lib/batch-ai-disclosure";
 import { validateBatchIdentity } from "@/lib/batch-launch-identities";
 import { getLiveBatchIdentities } from "@/lib/meta/batch-identities";
 import { validateLiveBatchProductExtension } from "@/lib/meta/batch-catalogs";
@@ -66,7 +67,9 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
   async function createObject(operation: string, path: string, values: Record<string, unknown>) {
     state.inFlight = operation;
     await persist();
-    const result = await metaLaunchRequest<{ id: string }>(path, values);
+    const result = values.generative_asset_spec
+      ? await metaLaunchRequest<{ id: string }>(path, values, false, AI_DISCLOSURE_API_VERSION)
+      : await metaLaunchRequest<{ id: string }>(path, values);
     return createdId(result);
   }
 
@@ -249,7 +252,8 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
         }
       } else {
         const group = input.groups.find((item) => !state.ads[item.id]?.adId ||
-          (input.productExtension && state.ads[item.id]?.catalogVerifiedFormat !== "SA_COLLECTION"));
+          (input.productExtension && state.ads[item.id]?.catalogVerifiedFormat !== "SA_COLLECTION") ||
+          (input.aiDisclosure && !state.ads[item.id]?.aiDisclosureVerified));
         if (group) {
           const ad = (state.ads[group.id] ??= {});
           if (!ad.creativeId) {
@@ -257,10 +261,18 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
             ad.creativeId = await createObject(
               `creative:${group.id}`,
               `${metaAccountId}/adcreatives`,
-              buildCreativePayload(group, files, state.media, input.copy, payload.creativeDestination, input.productExtension)
+              buildCreativePayload(group, files, state.media, input.copy, payload.creativeDestination, input.productExtension, input.aiDisclosure)
             );
           } else {
             state.step = "ad";
+            if (input.aiDisclosure && !ad.aiDisclosureVerified) {
+              const creative = await metaLaunchRequest<MetaAiDisclosureCreative>(
+                `${ad.creativeId}?fields=${AI_DISCLOSURE_CREATIVE_FIELDS}`, undefined, false, AI_DISCLOSURE_API_VERSION
+              );
+              if (!hasAiDisclosure(creative))
+                throw new Error("Meta hat die KI-Medienkennzeichnung nicht bestaetigt. Anzeigenerstellung angehalten; bitte die Kennzeichnung in Meta pruefen.");
+              ad.aiDisclosureVerified = true;
+            }
             if (input.productExtension && ad.catalogVerifiedFormat !== "SA_COLLECTION") {
               const creative = await metaLaunchRequest<MetaProductExtensionCreative>(
                 `${ad.creativeId}?fields=${CATALOG_CREATIVE_FIELDS}`
@@ -419,7 +431,7 @@ async function storeCreatedBatch(job: BatchLaunchJobRow) {
           landing_url: input.copy.landingUrl,
           thumbnail_url: media.thumbnailUrl ?? file.thumbnailUrl,
           video_id: media.videoId ?? null,
-          raw: buildCreativePayload(group, payload.files, state.media, input.copy, payload.creativeDestination, input.productExtension)
+          raw: buildCreativePayload(group, payload.files, state.media, input.copy, payload.creativeDestination, input.productExtension, input.aiDisclosure)
         },
         { onConflict: "ad_account_id,meta_creative_id" }
       )

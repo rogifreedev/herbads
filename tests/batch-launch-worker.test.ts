@@ -4,6 +4,7 @@ import { campaign, feed, story, launchInput, template } from "./batch-launch-fix
 import { buildAdSetPayload } from "@/lib/batch-launch-plan";
 import { normalizeBatchCopy } from "@/lib/batch-launch-copy";
 import { productExtensionCreativeFields } from "@/lib/batch-product-extension";
+import { aiDisclosureCreativeFields } from "@/lib/batch-ai-disclosure";
 
 const mocks = vi.hoisted(() => ({
   getJob: vi.fn(),
@@ -169,7 +170,7 @@ beforeEach(() => {
   mocks.prepareImage.mockResolvedValue({ bytes: Buffer.from("optimized image"), name: "Motif_1_1x1.jpg" });
   mocks.request.mockImplementation(async (path: string, values?: Record<string, unknown>) =>
     path.startsWith("200?fields=")
-      ? { id: "200", ...productExtensionCreativeFields(row.payload.input.productExtension) }
+      ? { id: "200", ...productExtensionCreativeFields(row.payload.input.productExtension), ...aiDisclosureCreativeFields(row.payload.input.aiDisclosure) }
       : path.includes("?fields=status,daily_budget")
       ? { status: "ACTIVE" }
       : path === "100?fields=status"
@@ -185,6 +186,51 @@ beforeEach(() => {
 });
 
 describe("resumable paused batch worker", () => {
+  it("creates and verifies disclosed creatives with v27 without upgrading other requests", async () => {
+    row.payload.input.aiDisclosure = true;
+    row.payload.input.productExtension = { catalogId: "12345", productSetId: "67890" };
+    for (let i = 0; i < 8; i++) await processBatchLaunch("client", "job");
+    expect(row.status).toBe("completed");
+    expect(row.state.ads["ad-1"]).toMatchObject({ aiDisclosureVerified: true, catalogVerifiedFormat: "SA_COLLECTION" });
+    expect(mocks.request).toHaveBeenCalledWith("act_111/adcreatives", expect.objectContaining(aiDisclosureCreativeFields(true)), false, "v27.0");
+    expect(mocks.request).toHaveBeenCalledWith("200?fields=id,generative_asset_spec", undefined, false, "v27.0");
+    expect(mocks.request).toHaveBeenCalledWith("act_111/ads", expect.objectContaining({ status: "ACTIVE" }));
+  });
+  it("does not create or activate ads when Meta has not saved the requested label", async () => {
+    row.payload.input.aiDisclosure = true;
+    row.payload.input.activate = true;
+    for (let i = 0; i < 3; i++) await processBatchLaunch("client", "job");
+    mocks.request.mockResolvedValueOnce(aiDisclosureCreativeFields(false));
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe("failed");
+    expect(row.error).toMatch(/KI-Medienkennzeichnung nicht bestaetigt/);
+    expect(row.state.ads["ad-1"]).toEqual({ creativeId: "200" });
+    expect(row.state.inFlight).toBeUndefined();
+    expect(mocks.request.mock.calls.some(([, values]) => values?.status === "ACTIVE")).toBe(false);
+  });
+  it("retries a disclosure read without creating a duplicate creative", async () => {
+    row.payload.input.aiDisclosure = true;
+    for (let i = 0; i < 3; i++) await processBatchLaunch("client", "job");
+    mocks.request.mockRejectedValueOnce(new MetaLaunchError("Read timeout", false));
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe("failed");
+    expect(row.state.inFlight).toBeUndefined();
+    row.status = "pending";
+    await processBatchLaunch("client", "job");
+    expect(row.state.ads["ad-1"].aiDisclosureVerified).toBe(true);
+    expect(mocks.request.mock.calls.filter(([path]) => path.endsWith("/adcreatives"))).toHaveLength(1);
+  });
+  it("checks disclosure on a resumed ad before activating its parent", async () => {
+    row.payload.input.aiDisclosure = true;
+    row.payload.input.activate = true;
+    row.state = { validated: true, adsetId: "100", step: "activate", media: { feed: { imageHash: "hash" } },
+      ads: { "ad-1": { adId: "300", creativeId: "200", activated: true } } };
+    mocks.request.mockResolvedValueOnce({});
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe("failed");
+    expect(row.state.activationStarted).toBeUndefined();
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+  });
   it.each(["daily", "lifetime"])("repairs a queued CBO budget conflict before Meta validation and persists it for creation (%s)", async (kind) => {
     row.state.validated = false;
     const liveBudget = kind === "daily" ? { daily_budget: "3000" } : { lifetime_budget: "90000" };
