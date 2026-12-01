@@ -146,7 +146,7 @@ export type BatchLaunchState = {
   savedAdIds?: string[];
   adsetId?: string;
   media: Record<string, BatchUploadedMedia>;
-  ads: Record<string, { creativeId?: string; adId?: string; activated?: boolean }>;
+  ads: Record<string, { creativeId?: string; adId?: string; activated?: boolean; catalogVerified?: boolean }>;
   activationStarted?: boolean;
   activated?: boolean;
   inFlight?: string;

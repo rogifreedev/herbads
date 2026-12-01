@@ -9,7 +9,7 @@ import { buildCreativePayload, expandBatchDescriptionVariants, validateLaunchAct
 import { validateBatchIdentity } from "@/lib/batch-launch-identities";
 import { getLiveBatchIdentities } from "@/lib/meta/batch-identities";
 import { validateLiveBatchProductExtension } from "@/lib/meta/batch-catalogs";
-import { supportsProductExtension } from "@/lib/batch-product-extension";
+import { CATALOG_CREATIVE_FIELDS, inspectProductExtensionCreative, supportsProductExtension, type MetaProductExtensionCreative } from "@/lib/batch-product-extension";
 import {
   BATCH_CAMPAIGN_FIELDS,
   BATCH_TEMPLATE_FIELDS,
@@ -231,7 +231,8 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
             throw new Error(`Video ${nextFile.name} ist bei Meta noch nicht bereit. Bitte spaeter fortsetzen.`);
         }
       } else {
-        const group = input.groups.find((item) => !state.ads[item.id]?.adId);
+        const group = input.groups.find((item) => !state.ads[item.id]?.adId ||
+          (input.productExtension && !state.ads[item.id]?.catalogVerified));
         if (group) {
           const ad = (state.ads[group.id] ??= {});
           if (!ad.creativeId) {
@@ -243,7 +244,15 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
             );
           } else {
             state.step = "ad";
-            if (await ensureCreatedAdsetPaused(state.adsetId!)) {
+            if (input.productExtension && !ad.catalogVerified) {
+              const creative = await metaLaunchRequest<MetaProductExtensionCreative>(
+                `${ad.creativeId}?fields=${CATALOG_CREATIVE_FIELDS}`
+              );
+              if (!inspectProductExtensionCreative(creative, input.productExtension).matches)
+                throw new Error("Meta hat die Collection mit dem gewaehlten Produktset ohne Carousel nicht bestaetigt. Anzeigenerstellung angehalten; bitte die Katalog- und Formateinstellungen pruefen.");
+              ad.catalogVerified = true;
+            }
+            if (!ad.adId && await ensureCreatedAdsetPaused(state.adsetId!)) {
               ad.adId = await createObject(`ad:${group.id}`, `${metaAccountId}/ads`, {
                 name: group.name,
                 adset_id: state.adsetId,

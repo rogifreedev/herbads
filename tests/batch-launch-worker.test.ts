@@ -3,6 +3,7 @@ import type { BatchLaunchJobRow } from "@/lib/batch-launch";
 import { campaign, feed, story, launchInput, template } from "./batch-launch-fixtures";
 import { buildAdSetPayload } from "@/lib/batch-launch-plan";
 import { normalizeBatchCopy } from "@/lib/batch-launch-copy";
+import { productExtensionCreativeFields } from "@/lib/batch-product-extension";
 
 const mocks = vi.hoisted(() => ({
   getJob: vi.fn(),
@@ -163,7 +164,9 @@ beforeEach(() => {
   mocks.download.mockResolvedValue(Buffer.from("file"));
   mocks.prepareImage.mockResolvedValue({ bytes: Buffer.from("optimized image"), name: "Motif_1_1x1.jpg" });
   mocks.request.mockImplementation(async (path: string, values?: Record<string, unknown>) =>
-    path.includes("?fields=status,daily_budget")
+    path.startsWith("200?fields=")
+      ? { id: "200", ...productExtensionCreativeFields(row.payload.input.productExtension) }
+      : path.includes("?fields=status,daily_budget")
       ? { status: "ACTIVE" }
       : path === "100?fields=status"
         ? { status: "PAUSED" }
@@ -184,9 +187,52 @@ describe("resumable paused batch worker", () => {
     expect(row.status).toBe("completed");
     const creative = mocks.request.mock.calls.find(([path]) => path.endsWith("/adcreatives"))?.[1];
     expect(creative).toMatchObject({ creative_sourcing_spec: { associated_product_set_id: "67890" },
+      format_transformation_spec: [{ format: "DA_COLLECTION", data_source: ["CATALOG"] },
+        { format: "CAROUSEL", data_source: ["NONE"] }],
       degrees_of_freedom_spec: { creative_features_spec: { product_extensions: { enroll_status: "OPT_IN" } } } });
     expect(mocks.request.mock.calls.find(([path]) => path.endsWith("/adsets"))?.[1].status).toBe("PAUSED");
     expect(writes.find((write) => write.table === "creatives")?.values.raw).toEqual(creative);
+  });
+  it("stops before ad creation when Meta saves the catalog but not Collection", async () => {
+    row.payload.input.productExtension = { catalogId: "12345", productSetId: "67890" };
+    row.payload.input.activate = true;
+    for (let i = 0; i < 3; i++) await processBatchLaunch("client", "job");
+    mocks.request.mockResolvedValueOnce({
+      ...productExtensionCreativeFields(row.payload.input.productExtension), format_transformation_spec: []
+    });
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe("failed");
+    expect(row.error).toMatch(/Collection.*nicht bestaetigt/);
+    expect(row.state.ads["ad-1"]).toEqual({ creativeId: "200" });
+    expect(row.state.inFlight).toBeUndefined();
+    expect(mocks.request.mock.calls.some(([path]) => path.endsWith("/ads"))).toBe(false);
+    expect(mocks.request.mock.calls.some(([, values]) => values?.status === "ACTIVE")).toBe(false);
+  });
+  it("retries a failed catalog read without recreating the known creative", async () => {
+    row.payload.input.productExtension = { catalogId: "12345", productSetId: "67890" };
+    for (let i = 0; i < 3; i++) await processBatchLaunch("client", "job");
+    mocks.request.mockRejectedValueOnce(new MetaLaunchError("Read timeout", false));
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe("failed");
+    expect(row.state.inFlight).toBeUndefined();
+    row.status = "pending";
+    await processBatchLaunch("client", "job");
+    expect(row.state.ads["ad-1"].adId).toBe("300");
+    expect(mocks.request.mock.calls.filter(([path]) => path.endsWith("/adcreatives"))).toHaveLength(1);
+  });
+  it("also checks older resumed catalog jobs before activating an already created adset", async () => {
+    row.payload.input.productExtension = { catalogId: "12345", productSetId: "67890" };
+    row.payload.input.activate = true;
+    row.state = { validated: true, adsetId: "100", step: "activate", media: { feed: { imageHash: "hash" } },
+      ads: { "ad-1": { adId: "300", creativeId: "200", activated: true } } };
+    mocks.request.mockResolvedValueOnce({ ...productExtensionCreativeFields(row.payload.input.productExtension),
+      format_transformation_spec: [] });
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe("failed");
+    expect(row.state.activationStarted).toBeUndefined();
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+    expect(mocks.request.mock.calls[0][1]).toBeUndefined();
+    expect(writes).toHaveLength(0);
   });
   it.each(["paused", "cancelled", "failed"] as const)("never automatically processes a %s job", async (status) => {
     row.status = status;
