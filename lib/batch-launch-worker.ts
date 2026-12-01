@@ -249,7 +249,7 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
         }
       } else {
         const group = input.groups.find((item) => !state.ads[item.id]?.adId ||
-          (input.productExtension && !state.ads[item.id]?.catalogVerified));
+          (input.productExtension && state.ads[item.id]?.catalogVerifiedFormat !== "SA_COLLECTION"));
         if (group) {
           const ad = (state.ads[group.id] ??= {});
           if (!ad.creativeId) {
@@ -261,13 +261,14 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
             );
           } else {
             state.step = "ad";
-            if (input.productExtension && !ad.catalogVerified) {
+            if (input.productExtension && ad.catalogVerifiedFormat !== "SA_COLLECTION") {
               const creative = await metaLaunchRequest<MetaProductExtensionCreative>(
                 `${ad.creativeId}?fields=${CATALOG_CREATIVE_FIELDS}`
               );
               if (!inspectProductExtensionCreative(creative, input.productExtension).matches)
                 throw new Error("Meta hat die Collection mit dem gewaehlten Produktset ohne Carousel nicht bestaetigt. Anzeigenerstellung angehalten; bitte die Katalog- und Formateinstellungen pruefen.");
               ad.catalogVerified = true;
+              ad.catalogVerifiedFormat = "SA_COLLECTION";
             }
             if (!ad.adId && await ensureCreatedAdsetPaused(state.adsetId!)) {
               ad.adId = await createObject(`ad:${group.id}`, `${metaAccountId}/ads`, {

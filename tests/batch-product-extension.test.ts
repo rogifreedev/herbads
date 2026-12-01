@@ -31,7 +31,7 @@ describe("optional catalog products below single media", () => {
     expect(result).toMatchObject({
       creative_sourcing_spec: { associated_product_set_id: "67890" },
       format_transformation_spec: [
-        { format: "DA_COLLECTION", data_source: ["CATALOG"] },
+        { format: "SA_COLLECTION", data_source: ["CATALOG"] },
         { format: "CAROUSEL", data_source: ["NONE"] }
       ],
       degrees_of_freedom_spec: { creative_features_spec: { product_extensions: { enroll_status: "OPT_IN" } } },
@@ -56,19 +56,28 @@ describe("optional catalog products below single media", () => {
     });
   });
   it.each([
-    [{ format: "DA_COLLECTION", data_source: ["CATALOG"] }],
-    [{ format: "DA_COLLECTION", data_source: ["NONE"] }, { format: "CAROUSEL", data_source: ["NONE"] }],
-    [{ format: "DA_COLLECTION", data_source: ["CATALOG"] }, { format: "CAROUSEL", data_source: ["CATALOG"] }],
-    [{ format: "DA_COLLECTION", data_source: ["CATALOG", "NONE"] }, { format: "CAROUSEL", data_source: ["NONE"] }]
+    [{ format: "SA_COLLECTION", data_source: ["CATALOG"] }],
+    [{ format: "SA_COLLECTION", data_source: ["NONE"] }, { format: "CAROUSEL", data_source: ["NONE"] }],
+    [{ format: "SA_COLLECTION", data_source: ["CATALOG"] }, { format: "CAROUSEL", data_source: ["CATALOG"] }],
+    [{ format: "SA_COLLECTION", data_source: ["CATALOG", "NONE"] }, { format: "CAROUSEL", data_source: ["NONE"] }]
   ])("rejects missing or contradictory format selection %j", (...formats) => {
     expect(inspectProductExtensionCreative({ ...productExtensionCreativeFields(config), format_transformation_spec: formats }, config).matches).toBe(false);
   });
   it("normalizes lowercase format readback and rejects a different product set or opt-out", () => {
     const creative = { ...productExtensionCreativeFields(config), format_transformation_spec: [
-      { format: "da_collection", data_source: ["catalog"] }, { format: "carousel", data_source: ["none"] }
+      { format: "sa_collection", data_source: ["catalog"] }, { format: "carousel", data_source: ["none"] }
     ] };
     expect(inspectProductExtensionCreative(creative, config).matches).toBe(true);
     expect(inspectProductExtensionCreative(creative, { ...config, productSetId: "999" }).matches).toBe(false);
     expect(inspectProductExtensionCreative({ ...creative, degrees_of_freedom_spec: undefined }, config).matches).toBe(false);
+  });
+  it("rejects catalog-ad collection readback for manual-upload single media", () => {
+    const creative = { ...productExtensionCreativeFields(config), format_transformation_spec: [
+      { format: "da_collection", data_source: ["catalog"] }, { format: "carousel", data_source: ["none"] }
+    ] };
+    expect(inspectProductExtensionCreative(creative, config)).toMatchObject({
+      productSetId: config.productSetId, enrollment: "OPT_IN", carouselDisabled: true,
+      collectionEnabled: false, matches: false
+    });
   });
 });

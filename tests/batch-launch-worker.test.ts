@@ -255,18 +255,20 @@ describe("resumable paused batch worker", () => {
     expect(row.status).toBe("completed");
     const creative = mocks.request.mock.calls.find(([path]) => path.endsWith("/adcreatives"))?.[1];
     expect(creative).toMatchObject({ creative_sourcing_spec: { associated_product_set_id: "67890" },
-      format_transformation_spec: [{ format: "DA_COLLECTION", data_source: ["CATALOG"] },
+      format_transformation_spec: [{ format: "SA_COLLECTION", data_source: ["CATALOG"] },
         { format: "CAROUSEL", data_source: ["NONE"] }],
       degrees_of_freedom_spec: { creative_features_spec: { product_extensions: { enroll_status: "OPT_IN" } } } });
     expect(mocks.request.mock.calls.find(([path]) => path.endsWith("/adsets"))?.[1].status).toBe("PAUSED");
+    expect(row.state.ads["ad-1"]).toMatchObject({ catalogVerified: true, catalogVerifiedFormat: "SA_COLLECTION" });
     expect(writes.find((write) => write.table === "creatives")?.values.raw).toEqual(creative);
   });
-  it("stops before ad creation when Meta saves the catalog but not Collection", async () => {
+  it.each([[], [{ format: "da_collection", data_source: ["catalog"] },
+    { format: "carousel", data_source: ["none"] }]])("stops before ad creation without the manual-upload Collection: %j", async (...formats) => {
     row.payload.input.productExtension = { catalogId: "12345", productSetId: "67890" };
     row.payload.input.activate = true;
     for (let i = 0; i < 3; i++) await processBatchLaunch("client", "job");
     mocks.request.mockResolvedValueOnce({
-      ...productExtensionCreativeFields(row.payload.input.productExtension), format_transformation_spec: []
+      ...productExtensionCreativeFields(row.payload.input.productExtension), format_transformation_spec: formats
     });
     await processBatchLaunch("client", "job");
     expect(row.status).toBe("failed");
@@ -292,9 +294,10 @@ describe("resumable paused batch worker", () => {
     row.payload.input.productExtension = { catalogId: "12345", productSetId: "67890" };
     row.payload.input.activate = true;
     row.state = { validated: true, adsetId: "100", step: "activate", media: { feed: { imageHash: "hash" } },
-      ads: { "ad-1": { adId: "300", creativeId: "200", activated: true } } };
+      ads: { "ad-1": { adId: "300", creativeId: "200", activated: true, catalogVerified: true } } };
     mocks.request.mockResolvedValueOnce({ ...productExtensionCreativeFields(row.payload.input.productExtension),
-      format_transformation_spec: [] });
+      format_transformation_spec: [{ format: "da_collection", data_source: ["catalog"] },
+        { format: "carousel", data_source: ["none"] }] });
     await processBatchLaunch("client", "job");
     expect(row.status).toBe("failed");
     expect(row.state.activationStarted).toBeUndefined();

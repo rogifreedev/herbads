@@ -40,10 +40,21 @@ describe("read-only catalog inspection", () => {
     expect(result.validation).toEqual({ success: true });
     expect(mocks.request.mock.calls[1]).toEqual(["act_111/adcreatives", expect.objectContaining({
       execution_options: ["validate_only"], format_transformation_spec: [
-        { format: "DA_COLLECTION", data_source: ["CATALOG"] }, { format: "CAROUSEL", data_source: ["NONE"] }
+        { format: "SA_COLLECTION", data_source: ["CATALOG"] }, { format: "CAROUSEL", data_source: ["NONE"] }
       ]
     })]);
     expect(mocks.request.mock.calls.some(([, body]) => body?.status)).toBe(false);
+  });
+  it("does not report a published catalog-ad collection as the requested manual-upload collection", async () => {
+    mocks.request.mockResolvedValue({ id: "300", account_id: "111", adset_id: "100", creative: {
+      id: "201", ...productExtensionCreativeFields(config), format_transformation_spec: [
+        { format: "da_collection", data_source: ["catalog"] }, { format: "carousel", data_source: ["none"] }
+      ]
+    } });
+    const result = await inspectBatchCatalogCreative("client", "job");
+    expect(result.published).toMatchObject({ collectionEnabled: false, matches: false });
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+    expect(mocks.request.mock.calls[0][1]).toBeUndefined();
   });
   it.each([-1, 0.5, 1, NaN])("rejects invalid group index %s before contacting Meta", async (index) => {
     await expect(inspectBatchCatalogCreative("client", "job", index)).rejects.toThrow();

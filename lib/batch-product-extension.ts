@@ -21,9 +21,10 @@ export function productExtensionCreativeFields(value?: BatchProductExtension) {
   return {
     ...(value ? {
       creative_sourcing_spec: { associated_product_set_id: value.productSetId },
-      // Product sourcing alone does not enable "Collection > Show products" in Ads Manager.
+      // Manual-upload single media uses SA_COLLECTION; DA_COLLECTION is for catalog ads.
+      // https://developers.facebook.com/documentation/ads-commerce/marketing-api/creative/format-automation
       format_transformation_spec: [
-        { format: "DA_COLLECTION", data_source: ["CATALOG"] },
+        { format: "SA_COLLECTION", data_source: ["CATALOG"] },
         { format: "CAROUSEL", data_source: ["NONE"] }
       ]
     } : {}),
@@ -47,7 +48,7 @@ export function inspectProductExtensionCreative(creative: MetaProductExtensionCr
   const formats = creative.format_transformation_spec ?? [];
   const sources = (format: string) => formats.filter((item) => item.format?.toUpperCase() === format)
     .flatMap((item) => item.data_source ?? []).map((source) => source.toUpperCase());
-  const collectionSources = sources("DA_COLLECTION");
+  const collectionSources = sources("SA_COLLECTION");
   const carouselSources = sources("CAROUSEL");
   const productSetId = creative.creative_sourcing_spec?.associated_product_set_id ?? null;
   const enrollment = creative.degrees_of_freedom_spec?.creative_features_spec?.product_extensions?.enroll_status ?? null;
