@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { launchInput, feed } from "./batch-launch-fixtures";
+import { launchInput, feed, metaAiDisclosureReadback } from "./batch-launch-fixtures";
 const mocks = vi.hoisted(() => ({ job: vi.fn(), account: vi.fn(), request: vi.fn() }));
 vi.mock("@/lib/batch-launch", () => ({ getBatchLaunchJob: mocks.job, launchAccount: mocks.account }));
 vi.mock("@/lib/meta/batch-launch", () => ({ metaLaunchRequest: mocks.request }));
@@ -21,12 +21,13 @@ it("only reads the scoped account unless validation was explicitly requested", a
 });
 it("never creates or activates anything, including for activation-enabled jobs", async () => {
   await inspectBatchAiDisclosure("client", "job", true);
-  expect(mocks.request).toHaveBeenCalledTimes(4);
+  expect(mocks.request).toHaveBeenCalledTimes(2);
   for (const [path, values] of mocks.request.mock.calls.slice(1)) {
     expect(path).toBe("act_111/adcreatives");
     expect(values.execution_options).toEqual(["validate_only"]);
     expect(values).not.toHaveProperty("status");
     expect(values).not.toHaveProperty("adset_id");
+    expect(values.generative_asset_spec).toEqual(metaAiDisclosureReadback.generative_asset_spec);
   }
 });
 it("rejects account mismatches before Meta requests", async () => {

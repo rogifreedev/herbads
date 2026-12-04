@@ -1,10 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BatchLaunchJobRow } from "@/lib/batch-launch";
-import { campaign, feed, story, launchInput, template } from "./batch-launch-fixtures";
+import { campaign, feed, story, launchInput, template, metaAiDisclosureReadback } from "./batch-launch-fixtures";
 import { buildAdSetPayload } from "@/lib/batch-launch-plan";
 import { normalizeBatchCopy } from "@/lib/batch-launch-copy";
 import { productExtensionCreativeFields } from "@/lib/batch-product-extension";
-import { aiDisclosureCreativeFields } from "@/lib/batch-ai-disclosure";
 
 const mocks = vi.hoisted(() => ({
   getJob: vi.fn(),
@@ -170,7 +169,7 @@ beforeEach(() => {
   mocks.prepareImage.mockResolvedValue({ bytes: Buffer.from("optimized image"), name: "Motif_1_1x1.jpg" });
   mocks.request.mockImplementation(async (path: string, values?: Record<string, unknown>) =>
     path.startsWith("200?fields=")
-      ? { id: "200", ...productExtensionCreativeFields(row.payload.input.productExtension), ...aiDisclosureCreativeFields(row.payload.input.aiDisclosure) }
+      ? { id: "200", ...productExtensionCreativeFields(row.payload.input.productExtension), ...(row.payload.input.aiDisclosure ? metaAiDisclosureReadback : {}) }
       : path.includes("?fields=status,daily_budget")
       ? { status: "ACTIVE" }
       : path === "100?fields=status"
@@ -192,7 +191,7 @@ describe("resumable paused batch worker", () => {
     for (let i = 0; i < 8; i++) await processBatchLaunch("client", "job");
     expect(row.status).toBe("completed");
     expect(row.state.ads["ad-1"]).toMatchObject({ aiDisclosureVerified: true, catalogVerifiedFormat: "SA_COLLECTION" });
-    expect(mocks.request).toHaveBeenCalledWith("act_111/adcreatives", expect.objectContaining(aiDisclosureCreativeFields(true)), false, "v27.0");
+    expect(mocks.request).toHaveBeenCalledWith("act_111/adcreatives", expect.objectContaining(metaAiDisclosureReadback), false, "v27.0");
     expect(mocks.request).toHaveBeenCalledWith("200?fields=id,generative_asset_spec", undefined, false, "v27.0");
     expect(mocks.request).toHaveBeenCalledWith("act_111/ads", expect.objectContaining({ status: "ACTIVE" }));
   });
@@ -200,7 +199,7 @@ describe("resumable paused batch worker", () => {
     row.payload.input.aiDisclosure = true;
     row.payload.input.activate = true;
     for (let i = 0; i < 3; i++) await processBatchLaunch("client", "job");
-    mocks.request.mockResolvedValueOnce(aiDisclosureCreativeFields(false));
+    mocks.request.mockResolvedValueOnce({});
     await processBatchLaunch("client", "job");
     expect(row.status).toBe("failed");
     expect(row.error).toMatch(/KI-Medienkennzeichnung nicht bestaetigt/);
@@ -219,6 +218,23 @@ describe("resumable paused batch worker", () => {
     await processBatchLaunch("client", "job");
     expect(row.state.ads["ad-1"].aiDisclosureVerified).toBe(true);
     expect(mocks.request.mock.calls.filter(([path]) => path.endsWith("/adcreatives"))).toHaveLength(1);
+  });
+  it("continues a schema-rejected video upload with the existing media and paused adset", async () => {
+    row.payload.input.aiDisclosure = true;
+    row.payload.files = [{ ...feed, kind: "video", mimeType: "video/mp4" }];
+    row.state = { validated: true, adsetId: "100", step: "creative", ads: { "ad-1": {} },
+      media: { feed: { videoId: "12345", ready: true, finished: true, thumbnailUrl: "https://example.com/thumb.jpg" } } };
+    row.error = "(#100) Param generative_asset_spec['transparency_metadata']['self_disclosure'] must be a JSON object.";
+    await processBatchLaunch("client", "job");
+    expect(mocks.request).toHaveBeenCalledWith("act_111/adcreatives", expect.objectContaining({
+      ...metaAiDisclosureReadback, object_story_spec: expect.objectContaining({ video_data: expect.objectContaining({ video_id: "12345" }) })
+    }), false, "v27.0");
+    await processBatchLaunch("client", "job");
+    expect(row.state.ads["ad-1"]).toMatchObject({ creativeId: "200", adId: "300", aiDisclosureVerified: true });
+    expect(row.state.adsetId).toBe("100");
+    expect(mocks.download).not.toHaveBeenCalled();
+    expect(mocks.request.mock.calls.some(([path]) => /\/(adsets|advideos|adimages)$/.test(path))).toBe(false);
+    expect(row.state.activationStarted).toBeUndefined();
   });
   it("checks disclosure on a resumed ad before activating its parent", async () => {
     row.payload.input.aiDisclosure = true;

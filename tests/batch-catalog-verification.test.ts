@@ -63,7 +63,7 @@ describe("read-only catalog inspection", () => {
       .mockResolvedValueOnce({ success: true });
     expect((await inspectBatchCatalogCreative("client", "job", 0, true)).validation?.success).toBe(true);
     expect(mocks.request.mock.calls[1]).toEqual(["act_111/adcreatives", expect.objectContaining({
-      generative_asset_spec: { transparency_metadata: { self_disclosure: "OPT_IN" } },
+      generative_asset_spec: { transparency_metadata: { self_disclosure: { enroll_status: "OPT_IN" } } },
       execution_options: ["validate_only"]
     }), false, "v27.0"]);
   });

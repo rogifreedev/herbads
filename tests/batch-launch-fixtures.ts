@@ -1,5 +1,10 @@
 import type { BatchCampaign, BatchLaunchCopy, BatchLaunchInput, BatchMediaFile } from "@/lib/batch-launch-types";
 
+// Redacted Graph API v27.0 readback observed on 2026-12-04; independent of the payload builder.
+export const metaAiDisclosureReadback = {
+  generative_asset_spec: { transparency_metadata: { self_disclosure: { enroll_status: "OPT_IN" } } }
+};
+
 export const copy: BatchLaunchCopy = {
   primaryText: "Our best primary text",
   headline: "A headline",

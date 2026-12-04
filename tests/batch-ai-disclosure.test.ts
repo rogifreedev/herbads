@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { aiDisclosureCreativeFields, hasAiDisclosure, validateAiDisclosure } from "@/lib/batch-ai-disclosure";
+import { aiDisclosureCreativeFields, hasAiDisclosure, validateAiDisclosure, type MetaAiDisclosureCreative } from "@/lib/batch-ai-disclosure";
 import { buildCreativePayload, expandBatchDescriptionVariants } from "@/lib/batch-launch-plan";
-import { copy, feed, story, launchInput } from "./batch-launch-fixtures";
+import { copy, feed, story, launchInput, metaAiDisclosureReadback } from "./batch-launch-fixtures";
 
-const disclosure = { transparency_metadata: { self_disclosure: "OPT_IN" } };
+const disclosure = metaAiDisclosureReadback.generative_asset_spec;
 
 describe("batch AI media disclosure", () => {
+  it("sends the object schema accepted by Meta, never the rejected string shorthand", () => {
+    const fields = aiDisclosureCreativeFields(true);
+    expect(fields).toEqual(metaAiDisclosureReadback);
+    expect(typeof fields.generative_asset_spec?.transparency_metadata.self_disclosure).toBe("object");
+  });
   it.each([undefined, false])("leaves Meta's automatic labels untouched when not selected (%s)", (value) => {
     expect(aiDisclosureCreativeFields(value)).toEqual({});
     expect(buildCreativePayload(launchInput.groups[0], [feed], { feed: { imageHash: "hash" } }, copy,
@@ -46,6 +51,11 @@ describe("batch AI media disclosure", () => {
     expect(hasAiDisclosure({ generative_asset_spec: disclosure })).toBe(true);
     expect(hasAiDisclosure({})).toBe(false);
     expect(hasAiDisclosure({ generative_asset_spec: {} })).toBe(false);
-    expect(hasAiDisclosure({ generative_asset_spec: { transparency_metadata: { self_disclosure: "OPT_OUT" } } })).toBe(false);
+    expect(hasAiDisclosure({ generative_asset_spec: { transparency_metadata: { self_disclosure: { enroll_status: "OPT_OUT" } } } })).toBe(false);
   });
+  it.each([undefined, null, "OPT_IN", "OPT_OUT", true, [], {}, { enroll_status: "UNKNOWN" }])(
+    "does not confirm malformed or non-opt-in Meta readback: %j", (self_disclosure) => {
+      expect(hasAiDisclosure({ generative_asset_spec: { transparency_metadata: { self_disclosure } } } as MetaAiDisclosureCreative)).toBe(false);
+    }
+  );
 });
