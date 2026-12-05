@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getOptionalEnv } from "@/lib/env";
+import { isSyncableMetaAccountStatus } from "@/lib/meta/daily-sync";
 import { syncMetaCommentsForClient } from "@/lib/meta-comments";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/service-role";
 
@@ -33,7 +34,7 @@ export async function POST(request: Request) {
     const { data, error } = await supabase.from("meta_ad_accounts").select("client_id,status,clients(status)");
     if (error) throw new Error(error.message);
     const clientIds = [...new Set(((data ?? []) as AccountRow[])
-      .filter((account) => clientStatus(account.clients) === "active" && (account.status === "active" || account.status === "1"))
+      .filter((account) => clientStatus(account.clients) === "active" && isSyncableMetaAccountStatus(account.status))
       .map((account) => account.client_id))]
       .filter((clientId) => !requestedClientId || clientId === requestedClientId);
     const results = [];

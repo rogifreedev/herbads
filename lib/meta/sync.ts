@@ -293,6 +293,219 @@ function chunk<T>(items: T[], size: number) {
   return chunks;
 }
 
+export const SUPABASE_PAGE_SIZE = 1000;
+const UPSERT_CHUNK_SIZE = 500;
+const META_IDS_CHUNK_SIZE = 50;
+const STORED_AD_LOOKUP_CHUNK_SIZE = 200;
+
+type PageResult = PromiseLike<{ data: unknown[] | null; error: { message: string } | null }>;
+
+type PageableQuery = {
+  order(column: string, options?: { ascending?: boolean }): {
+    range(from: number, to: number): PageResult;
+  };
+};
+
+/**
+ * Reads every row of a Supabase query, bypassing the PostgREST `max_rows` cap (1,000)
+ * by ordering deterministically by "id" and paging with `.range(...)`.
+ * `buildQuery` must return a fresh filter builder on every call.
+ */
+export async function fetchAllRows<T>(buildQuery: () => PageableQuery, pageSize = SUPABASE_PAGE_SIZE): Promise<T[]> {
+  const rows: T[] = [];
+
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await buildQuery().order("id", { ascending: true }).range(from, from + pageSize - 1);
+    if (error) throw new Error(error.message);
+
+    const page = (data ?? []) as T[];
+    rows.push(...page);
+    if (page.length < pageSize) break;
+  }
+
+  return rows;
+}
+
+async function upsertInChunks(table: string, rows: JsonRecord[], onConflict: string) {
+  const supabase = createSupabaseServiceRoleClient();
+  for (const rowChunk of chunk(rows, UPSERT_CHUNK_SIZE)) {
+    const { error } = await supabase.from(table).upsert(rowChunk, { onConflict });
+    if (error) throw new Error(error.message);
+  }
+}
+
+const STORED_AD_COLUMNS = "id,meta_ad_id,campaign_id,adset_id,creative_id";
+
+async function fetchStoredAdMap(adAccountId: string): Promise<StoredAdMap> {
+  const supabase = createSupabaseServiceRoleClient();
+  const storedAds = await fetchAllRows<StoredAd>(() =>
+    supabase.from("meta_ads").select(STORED_AD_COLUMNS).eq("ad_account_id", adAccountId)
+  );
+  return new Map(storedAds.map((ad) => [ad.meta_ad_id, ad]));
+}
+
+type EntityIdMaps = {
+  campaignIdMap: Map<string, string>;
+  adSetIdMap: Map<string, string>;
+  creativeIdMap: Map<string, string>;
+};
+
+async function fetchCampaignIdMap(adAccountId: string) {
+  const supabase = createSupabaseServiceRoleClient();
+  const rows = await fetchAllRows<{ id: string; meta_campaign_id: string }>(() =>
+    supabase.from("meta_campaigns").select("id,meta_campaign_id").eq("ad_account_id", adAccountId)
+  );
+  return new Map(rows.map((row) => [row.meta_campaign_id, row.id]));
+}
+
+async function fetchAdSetIdMap(adAccountId: string) {
+  const supabase = createSupabaseServiceRoleClient();
+  const rows = await fetchAllRows<{ id: string; meta_adset_id: string }>(() =>
+    supabase.from("meta_ad_sets").select("id,meta_adset_id").eq("ad_account_id", adAccountId)
+  );
+  return new Map(rows.map((row) => [row.meta_adset_id, row.id]));
+}
+
+async function fetchCreativeIdMap(adAccountId: string) {
+  const supabase = createSupabaseServiceRoleClient();
+  const rows = await fetchAllRows<{ id: string; meta_creative_id: string }>(() =>
+    supabase.from("creatives").select("id,meta_creative_id").eq("ad_account_id", adAccountId)
+  );
+  return new Map(rows.map((row) => [row.meta_creative_id, row.id]));
+}
+
+export function findMissingInsightAdIds(insights: Array<{ ad_id?: string }>, adIdMap: Map<string, unknown>): string[] {
+  const missing = new Set<string>();
+  for (const insight of insights) {
+    const adId = insight.ad_id;
+    if (adId && !adIdMap.has(adId)) missing.add(adId);
+  }
+  return Array.from(missing);
+}
+
+type MissingAdInsight = { ad_id?: string; ad_name?: unknown; campaign_id?: string; adset_id?: string };
+
+export function buildMissingMetaAdUpsertRows(input: {
+  clientId: string;
+  adAccountId: string;
+  missingAdIds: string[];
+  fetchedAds: MetaAd[];
+  insights: MissingAdInsight[];
+  campaignIdMap: Map<string, string>;
+  adSetIdMap: Map<string, string>;
+  creativeIdMap: Map<string, string>;
+}) {
+  const { clientId, adAccountId, missingAdIds, fetchedAds, insights, campaignIdMap, adSetIdMap, creativeIdMap } = input;
+  const missing = new Set(missingAdIds);
+  const fetchedById = new Map(fetchedAds.filter((ad) => ad?.id && missing.has(ad.id)).map((ad) => [ad.id, ad]));
+  const insightByAdId = new Map<string, MissingAdInsight>();
+  for (const insight of insights) {
+    if (insight.ad_id && missing.has(insight.ad_id) && !insightByAdId.has(insight.ad_id)) {
+      insightByAdId.set(insight.ad_id, insight);
+    }
+  }
+
+  return missingAdIds.map((metaAdId) => {
+    const ad = fetchedById.get(metaAdId);
+    if (ad) {
+      return {
+        client_id: clientId,
+        ad_account_id: adAccountId,
+        campaign_id: ad.campaign_id ? campaignIdMap.get(ad.campaign_id) ?? null : null,
+        adset_id: ad.adset_id ? adSetIdMap.get(ad.adset_id) ?? null : null,
+        creative_id: ad.creative?.id ? creativeIdMap.get(ad.creative.id) ?? null : null,
+        meta_ad_id: ad.id,
+        meta_creative_id: ad.creative?.id ?? null,
+        name: ad.name ?? null,
+        status: ad.status ?? null,
+        effective_status: ad.effective_status ?? null,
+        raw: ad as JsonRecord
+      };
+    }
+
+    const insight = insightByAdId.get(metaAdId);
+    const metaCampaignId = insight?.campaign_id ?? null;
+    const metaAdSetId = insight?.adset_id ?? null;
+    const name = typeof insight?.ad_name === "string" ? insight.ad_name : null;
+    return {
+      client_id: clientId,
+      ad_account_id: adAccountId,
+      campaign_id: metaCampaignId ? campaignIdMap.get(metaCampaignId) ?? null : null,
+      adset_id: metaAdSetId ? adSetIdMap.get(metaAdSetId) ?? null : null,
+      creative_id: null,
+      meta_ad_id: metaAdId,
+      meta_creative_id: null,
+      name,
+      status: "DELETED",
+      effective_status: "DELETED",
+      raw: {
+        id: metaAdId,
+        name,
+        campaign_id: metaCampaignId,
+        adset_id: metaAdSetId,
+        recovered_from_insights: true
+      } as JsonRecord
+    };
+  });
+}
+
+const META_RATE_LIMIT_CODES = new Set([4, 17, 32, 613, 80000, 80001, 80002, 80003, 80004, 80005, 80006, 80008, 80009, 80014]);
+
+function isMetaRateLimitError(error: unknown) {
+  if (!(error instanceof MetaApiRequestError)) return false;
+  const { status, code } = error.details;
+  return status === 429 || (code !== null && META_RATE_LIMIT_CODES.has(code));
+}
+
+/**
+ * Meta's ad-level insights can reference ads that `/{account}/ads` no longer returns
+ * (deleted/archived). Instead of failing the whole sync, fetch those ads by ID (or create
+ * DELETED stub rows when Meta refuses), store them, and add them to `adIdMap` in place.
+ */
+async function ensureInsightAdsStored(input: {
+  clientId: string;
+  adAccountId: string;
+  insights: MetaInsight[];
+  adIdMap: StoredAdMap;
+  maps?: EntityIdMaps;
+}) {
+  const { clientId, adAccountId, insights, adIdMap } = input;
+  const missingAdIds = findMissingInsightAdIds(insights, adIdMap);
+  if (missingAdIds.length === 0) return 0;
+
+  const fetchedAds: MetaAd[] = [];
+  for (const idChunk of chunk(missingAdIds, META_IDS_CHUNK_SIZE)) {
+    try {
+      const payload = await fetchMeta<Record<string, MetaAd>>(`?ids=${idChunk.join(",")}&fields=${AD_FIELDS}`);
+      fetchedAds.push(...Object.values(payload).filter((ad): ad is MetaAd => Boolean(ad?.id)));
+    } catch (error) {
+      if (isMetaRateLimitError(error)) throw error;
+      // Permanently deleted or inaccessible ad IDs fall back to DELETED stub rows.
+    }
+  }
+
+  const maps = input.maps ?? {
+    campaignIdMap: await fetchCampaignIdMap(adAccountId),
+    adSetIdMap: await fetchAdSetIdMap(adAccountId),
+    creativeIdMap: await fetchCreativeIdMap(adAccountId)
+  };
+  const rows = buildMissingMetaAdUpsertRows({ clientId, adAccountId, missingAdIds, fetchedAds, insights, ...maps });
+  await upsertInChunks("meta_ads", rows, "ad_account_id,meta_ad_id");
+
+  const supabase = createSupabaseServiceRoleClient();
+  for (const idChunk of chunk(missingAdIds, STORED_AD_LOOKUP_CHUNK_SIZE)) {
+    const { data, error } = await supabase
+      .from("meta_ads")
+      .select(STORED_AD_COLUMNS)
+      .eq("ad_account_id", adAccountId)
+      .in("meta_ad_id", idChunk);
+    if (error) throw new Error(error.message);
+    for (const ad of (data ?? []) as StoredAd[]) adIdMap.set(ad.meta_ad_id, ad);
+  }
+
+  return missingAdIds.length;
+}
+
 function insightKey(row: { ad_id: string; date: string }) {
   return `${row.ad_id}:${row.date}`;
 }
@@ -331,6 +544,7 @@ async function removeStaleInsightRows(
           .eq("ad_account_id", adAccountId)
           .gte("date", range.since)
           .lte("date", range.until)
+          .order("id", { ascending: true })
           .range(from, from + pageSize - 1)
       : await supabase
           .from("creative_insight_breakdowns_daily")
@@ -339,6 +553,7 @@ async function removeStaleInsightRows(
           .eq("breakdown_type", breakdownType ?? "")
           .gte("date", range.since)
           .lte("date", range.until)
+          .order("id", { ascending: true })
           .range(from, from + pageSize - 1);
 
     const { data, error } = result;
@@ -742,7 +957,8 @@ export async function syncMetaForClient(clientId: string, options?: MetaSyncOpti
 
     const campaigns = await fetchMetaList<MetaCampaign>(`${account.meta_account_id}/campaigns?fields=${CAMPAIGN_FIELDS}&limit=100`);
     if (campaigns.length > 0) {
-      await supabase.from("meta_campaigns").upsert(
+      await upsertInChunks(
+        "meta_campaigns",
         campaigns.map((campaign) => ({
           client_id: clientId,
           ad_account_id: account.id,
@@ -753,16 +969,16 @@ export async function syncMetaForClient(clientId: string, options?: MetaSyncOpti
           effective_status: campaign.effective_status ?? null,
           raw: campaign
         })),
-        { onConflict: "ad_account_id,meta_campaign_id" }
+        "ad_account_id,meta_campaign_id"
       );
     }
 
-    const { data: storedCampaigns } = await supabase.from("meta_campaigns").select("id,meta_campaign_id").eq("ad_account_id", account.id);
-    const campaignIdMap = new Map((storedCampaigns ?? []).map((campaign) => [campaign.meta_campaign_id, campaign.id]));
+    const campaignIdMap = await fetchCampaignIdMap(account.id);
 
     const adSets = await fetchMetaList<MetaAdSet>(`${account.meta_account_id}/adsets?fields=${ADSET_FIELDS}&limit=100`);
     if (adSets.length > 0) {
-      await supabase.from("meta_ad_sets").upsert(
+      await upsertInChunks(
+        "meta_ad_sets",
         adSets.map((adSet) => ({
           client_id: clientId,
           ad_account_id: account.id,
@@ -775,12 +991,11 @@ export async function syncMetaForClient(clientId: string, options?: MetaSyncOpti
           effective_status: adSet.effective_status ?? null,
           raw: adSet
         })),
-        { onConflict: "ad_account_id,meta_adset_id" }
+        "ad_account_id,meta_adset_id"
       );
     }
 
-    const { data: storedAdSets } = await supabase.from("meta_ad_sets").select("id,meta_adset_id").eq("ad_account_id", account.id);
-    const adSetIdMap = new Map((storedAdSets ?? []).map((adSet) => [adSet.meta_adset_id, adSet.id]));
+    const adSetIdMap = await fetchAdSetIdMap(account.id);
 
     const ads = await fetchMetaList<MetaAd>(`${account.meta_account_id}/ads?fields=${AD_FIELDS}&limit=100`);
     const creativeIds = Array.from(new Set(ads.map((ad) => ad.creative?.id).filter(Boolean))) as string[];
@@ -807,7 +1022,8 @@ export async function syncMetaForClient(clientId: string, options?: MetaSyncOpti
     ]);
 
     if (creatives.length > 0) {
-      await supabase.from("creatives").upsert(
+      await upsertInChunks(
+        "creatives",
         creatives.map((creative) => {
           const videoId = creativeVideoId(creative);
           const imageUrl = bestImageUrl(creative, adImageUrlMap);
@@ -832,15 +1048,15 @@ export async function syncMetaForClient(clientId: string, options?: MetaSyncOpti
             raw: creative
           };
         }),
-        { onConflict: "ad_account_id,meta_creative_id" }
+        "ad_account_id,meta_creative_id"
       );
     }
 
-    const { data: storedCreatives } = await supabase.from("creatives").select("id,meta_creative_id").eq("ad_account_id", account.id);
-    const creativeIdMap = new Map((storedCreatives ?? []).map((creative) => [creative.meta_creative_id, creative.id]));
+    const creativeIdMap = await fetchCreativeIdMap(account.id);
 
     if (ads.length > 0) {
-      await supabase.from("meta_ads").upsert(
+      await upsertInChunks(
+        "meta_ads",
         ads.map((ad) => ({
           client_id: clientId,
           ad_account_id: account.id,
@@ -854,23 +1070,27 @@ export async function syncMetaForClient(clientId: string, options?: MetaSyncOpti
           effective_status: ad.effective_status ?? null,
           raw: ad
         })),
-        { onConflict: "ad_account_id,meta_ad_id" }
+        "ad_account_id,meta_ad_id"
       );
     }
 
-    const { data: storedAds } = await supabase
-      .from("meta_ads")
-      .select("id,meta_ad_id,campaign_id,adset_id,creative_id")
-      .eq("ad_account_id", account.id);
-    const adIdMap: StoredAdMap = new Map(((storedAds ?? []) as StoredAd[]).map((ad) => [ad.meta_ad_id, ad]));
+    const adIdMap = await fetchStoredAdMap(account.id);
 
     let insightRowCount = 0;
+    let recoveredAdCount = 0;
     const insightRanges = splitDateRange(insightDateRange);
     for (const range of insightRanges) {
       const timeRange = encodeURIComponent(JSON.stringify(range));
       const insights = await fetchMetaList<MetaInsight>(
         `${account.meta_account_id}/insights?level=ad&time_increment=1&use_account_attribution_setting=true&time_range=${timeRange}&fields=${INSIGHTS_FIELDS}&limit=100`
       );
+      recoveredAdCount += await ensureInsightAdsStored({
+        clientId,
+        adAccountId: account.id,
+        insights,
+        adIdMap,
+        maps: { campaignIdMap, adSetIdMap, creativeIdMap }
+      });
       assertAllInsightAdsAreStored(insights, adIdMap);
       const insightRows = insights.map((insight) => mapInsightRow(clientId, account.id, adIdMap, insight)).filter((row): row is NonNullable<typeof row> => Boolean(row));
 
@@ -914,6 +1134,7 @@ export async function syncMetaForClient(clientId: string, options?: MetaSyncOpti
       adSets: adSets.length,
       ads: ads.length,
       creatives: creatives.length,
+      recoveredInsightAds: recoveredAdCount,
       insights: insightRowCount,
       accountInsights: accountInsightRowCount,
       breakdownInsights: breakdownSummary.rowCount,
@@ -983,23 +1204,21 @@ export async function syncMetaInsightsForClient(clientId: string, options?: Meta
     .single();
 
   try {
-    const { data: storedAds } = await supabase
-      .from("meta_ads")
-      .select("id,meta_ad_id,campaign_id,adset_id,creative_id")
-      .eq("ad_account_id", account.id);
-    const adIdMap: StoredAdMap = new Map(((storedAds ?? []) as StoredAd[]).map((ad) => [ad.meta_ad_id, ad]));
+    const adIdMap = await fetchStoredAdMap(account.id);
 
     if (adIdMap.size === 0) {
       throw new Error("Keine gespeicherten Meta Ads gefunden. Bitte zuerst einen vollstaendigen Meta Sync ausfuehren.");
     }
 
     let insightRowCount = 0;
+    let recoveredAdCount = 0;
     const insightRanges = splitDateRange(insightDateRange);
     for (const range of insightRanges) {
       const timeRange = encodeURIComponent(JSON.stringify(range));
       const insights = await fetchMetaList<MetaInsight>(
         `${account.meta_account_id}/insights?level=ad&time_increment=1&use_account_attribution_setting=true&time_range=${timeRange}&fields=${INSIGHTS_FIELDS}&limit=100`
       );
+      recoveredAdCount += await ensureInsightAdsStored({ clientId, adAccountId: account.id, insights, adIdMap });
       assertAllInsightAdsAreStored(insights, adIdMap);
       const insightRows = insights.map((insight) => mapInsightRow(clientId, account.id, adIdMap, insight)).filter((row): row is NonNullable<typeof row> => Boolean(row));
 
@@ -1043,6 +1262,7 @@ export async function syncMetaInsightsForClient(clientId: string, options?: Meta
       adSets: 0,
       ads: adIdMap.size,
       creatives: 0,
+      recoveredInsightAds: recoveredAdCount,
       insights: insightRowCount,
       accountInsights: accountInsightRowCount,
       breakdownInsights: breakdownSummary.rowCount,
@@ -1167,11 +1387,7 @@ export async function syncMetaBreakdownsForClient(clientId: string, options?: Me
     .single();
 
   try {
-    const { data: storedAds } = await supabase
-      .from("meta_ads")
-      .select("id,meta_ad_id,campaign_id,adset_id,creative_id")
-      .eq("ad_account_id", account.id);
-    const adIdMap: StoredAdMap = new Map(((storedAds ?? []) as StoredAd[]).map((ad) => [ad.meta_ad_id, ad]));
+    const adIdMap = await fetchStoredAdMap(account.id);
 
     if (adIdMap.size === 0) {
       throw new Error("Keine gespeicherten Meta Ads gefunden. Bitte zuerst einen vollstaendigen Meta Sync ausfuehren.");
