@@ -519,6 +519,8 @@
     "performanceSummaryHook": "Hook Rate medio",
     "versionBadge": "v{number}",
     "campaignColumn": "Campagna",
+    "clicksColumn": "Clic",
+    "frequencyColumn": "Frequenza",
     "landingpageColumn": "Landing page",
     "moreLandingPages": "+{count} altre",
     "viewAds": "Vedi annunci",

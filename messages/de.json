@@ -519,6 +519,8 @@
     "performanceSummaryHook": "Ø Hook Rate",
     "versionBadge": "v{number}",
     "campaignColumn": "Kampagne",
+    "clicksColumn": "Klicks",
+    "frequencyColumn": "Frequenz",
     "landingpageColumn": "Landingpage",
     "moreLandingPages": "+{count} weitere",
     "viewAds": "Ads ansehen",

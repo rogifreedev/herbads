@@ -34,6 +34,7 @@ type DataTableProps<TData, TValue> = {
   emptyLabel?: string;
   pageSize?: number;
   initialPageIndex?: number;
+  initialColumnVisibility?: VisibilityState;
   minWidthClassName?: string;
   toolbarLeft?: React.ReactNode;
   toolbarActions?: React.ReactNode;
@@ -45,11 +46,11 @@ type DataTableProps<TData, TValue> = {
   };
 };
 
-export function DataTable<TData, TValue>({ columns, data, emptyLabel, pageSize = 10, initialPageIndex = 0, minWidthClassName, toolbarLeft, toolbarActions, serverPagination }: DataTableProps<TData, TValue>) {
+export function DataTable<TData, TValue>({ columns, data, emptyLabel, pageSize = 10, initialPageIndex = 0, initialColumnVisibility, minWidthClassName, toolbarLeft, toolbarActions, serverPagination }: DataTableProps<TData, TValue>) {
   const t = useTranslations("common");
   const [sorting, setSorting] = React.useState<SortingState>([]);
   const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>([]);
-  const [columnVisibility, setColumnVisibility] = React.useState<VisibilityState>({});
+  const [columnVisibility, setColumnVisibility] = React.useState<VisibilityState>(() => initialColumnVisibility ?? {});
 
   const table = useReactTable({
     data,
@@ -96,7 +97,7 @@ export function DataTable<TData, TValue>({ columns, data, emptyLabel, pageSize =
                 {t("columns")}
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="border-border bg-popover text-popover-foreground">
+            <DropdownMenuContent align="end" className="max-h-[60vh] overflow-y-auto border-border bg-popover text-popover-foreground">
               <DropdownMenuLabel>{t("showColumns")}</DropdownMenuLabel>
               <DropdownMenuSeparator />
               {table
@@ -133,7 +134,7 @@ export function DataTable<TData, TValue>({ columns, data, emptyLabel, pageSize =
               ))
             ) : (
               <TableRow>
-                <TableCell colSpan={columns.length} className="h-24 text-center text-muted-foreground">
+                <TableCell colSpan={Math.max(1, table.getVisibleLeafColumns().length)} className="h-24 text-center text-muted-foreground">
                   {emptyLabel ?? t("noResults")}
                 </TableCell>
               </TableRow>

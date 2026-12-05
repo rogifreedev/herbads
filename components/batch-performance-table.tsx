@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useMemo, useState, type ReactNode } from "react";
-import type { ColumnDef } from "@tanstack/react-table";
+import type { ColumnDef, VisibilityState } from "@tanstack/react-table";
 import { ArrowRight, ExternalLink, FolderOpen } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { DataTableColumnHeader } from "@/components/data-table-column-header";
@@ -25,7 +25,7 @@ import type { InsightDateRange } from "@/lib/date-filters";
 import type { Translator } from "@/lib/i18n-types";
 import { cn } from "@/lib/utils";
 
-type SortKey = "spend" | "score" | "roas" | "cpa" | "ctr" | "purchases" | "hookRate" | "outboundCvr";
+type SortKey = "spend" | "score" | "clicks" | "roas" | "cpa" | "ctr" | "purchases" | "hookRate" | "outboundCvr";
 type StatusFilter = "ALL" | BatchPerformanceStatus;
 
 const EMPTY = "–";
@@ -34,6 +34,7 @@ const STATUSES: BatchPerformanceStatus[] = ["live", "scheduled", "found"];
 const SORT_LABELS: Record<SortKey, string> = {
   spend: "Spend",
   score: "Score",
+  clicks: "Klicks",
   roas: "ROAS",
   cpa: "CPA",
   ctr: "CTR",
@@ -42,6 +43,19 @@ const SORT_LABELS: Record<SortKey, string> = {
   outboundCvr: "Outbound CVR"
 };
 const SORT_KEYS = Object.keys(SORT_LABELS) as SortKey[];
+
+const DEFAULT_COLUMN_VISIBILITY: VisibilityState = {
+  ads: false,
+  firstActiveDate: false,
+  cpa: false,
+  cpc: false,
+  reach: false,
+  impressions: false,
+  outboundClicks: false,
+  hookRate: false,
+  holdRate: false,
+  outboundCvr: false
+};
 
 function numericInput(value: string) {
   const trimmed = value.trim();
@@ -68,6 +82,7 @@ function statusVariant(status: BatchPerformanceStatus) {
 
 function sortValue(batch: BatchPerformanceItem, sort: SortKey) {
   if (sort === "score") return batch.performanceScore.score;
+  if (sort === "clicks") return batch.metrics.clicks;
   if (sort === "roas") return batch.metrics.roas ?? -1;
   if (sort === "ctr") return batch.metrics.ctr ?? -1;
   if (sort === "purchases") return batch.metrics.purchases;
@@ -129,19 +144,19 @@ function LandingPageCell({ batch, t }: { batch: BatchPerformanceItem; t: Transla
   const [primary, ...rest] = batch.landingPages;
   if (!primary) return <span className="text-muted-foreground">{EMPTY}</span>;
   return (
-    <div className="min-w-[200px] max-w-[260px]">
+    <div className="min-w-[130px] max-w-[180px]">
       <a
         href={primary}
         target="_blank"
         rel="noreferrer"
         title={primary}
-        className="inline-flex max-w-full items-center gap-1.5 font-medium text-primary hover:underline"
+        className="inline-flex max-w-full items-center gap-1 text-xs font-medium text-primary hover:underline"
       >
         <span className="truncate">{formatLandingPageShort(primary)}</span>
-        <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+        <ExternalLink className="h-3 w-3 shrink-0" />
       </a>
       {rest.length > 0 ? (
-        <Badge variant="outline" className="mt-1 border-herb-border text-[11px] text-muted-foreground" title={rest.join("\n")}>
+        <Badge variant="outline" className="mt-0.5 border-herb-border px-1.5 py-0 text-[10px] text-muted-foreground" title={rest.join("\n")}>
           {t("moreLandingPages", { count: rest.length })}
         </Badge>
       ) : null}
@@ -151,99 +166,75 @@ function LandingPageCell({ batch, t }: { batch: BatchPerformanceItem; t: Transla
 
 function buildColumns(t: Translator, tCreatives: Translator, clientId: string, dateRange?: InsightDateRange): ColumnDef<BatchPerformanceItem>[] {
   const detailHref = (batch: BatchPerformanceItem) => buildBatchPerformanceDetailHref(clientId, batch.adsetId, dateRange);
-  const numberCell = (value: string, className = "text-foreground") => <span className={cn("tabular-nums", className)}>{value}</span>;
+  const numberCell = (value: string, className = "text-foreground") => <span className={cn("whitespace-nowrap tabular-nums", className)}>{value}</span>;
 
   return [
     {
       accessorKey: "batchName",
+      enableHiding: false,
       header: ({ column }) => <DataTableColumnHeader column={column} title="Batch" />,
       cell: ({ row }) => {
         const batch = row.original;
+        const displayTitle = batch.batchName || batch.adsetName;
+        const tooltip = [
+          displayTitle,
+          batch.adsetName && batch.adsetName !== displayTitle ? `Ad Set: ${batch.adsetName}` : null,
+          batch.campaignName ? `${t("campaignColumn")}: ${batch.campaignName}` : null
+        ]
+          .filter(Boolean)
+          .join("\n");
         return (
-          <div className="min-w-[260px] max-w-[340px]">
-            <Link href={detailHref(batch)} className="line-clamp-2 font-medium text-foreground hover:text-primary hover:underline">
-              {batch.batchName}
+          <div className="min-w-[210px] max-w-[270px]" title={tooltip}>
+            <Link href={detailHref(batch)} className="block truncate font-medium text-foreground hover:text-primary hover:underline">
+              {displayTitle}
             </Link>
-            <div className="mt-1"><VersionBadge batch={batch} t={t} /></div>
-            <p className="mt-1 text-xs text-muted-foreground">{batch.sourceFolderLabel ?? t("driveFolderFallback")}</p>
-            {batch.path !== batch.batchName ? <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground/80" title={batch.path}>{batch.path}</p> : null}
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              <Badge variant={statusVariant(batch.status)} className="px-1.5 py-0 text-[10px]">
+                {batchStatusLabel(batch.status, t)}
+              </Badge>
+              <VersionBadge batch={batch} t={t} />
+            </div>
+            {batch.campaignName ? (
+              <p className="mt-1 truncate text-xs text-muted-foreground">{batch.campaignName}</p>
+            ) : null}
           </div>
         );
       },
       meta: { label: "Batch" }
     },
     {
-      id: "adset",
-      accessorFn: (batch) => batch.adsetName || batch.batchName,
-      header: ({ column }) => <DataTableColumnHeader column={column} title="Meta Ad Set" />,
-      cell: ({ row }) => {
-        const batch = row.original;
-        return (
-          <div className="min-w-[260px] max-w-[340px]">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={statusVariant(batch.status)}>{batchStatusLabel(batch.status, t)}</Badge>
-              {batch.effectiveStatus ?? batch.metaStatus ? (
-                <span className="text-[11px] uppercase tracking-wide text-muted-foreground">{batch.effectiveStatus ?? batch.metaStatus}</span>
-              ) : null}
-            </div>
-            <Link href={detailHref(batch)} className="mt-1.5 block line-clamp-2 font-medium text-primary hover:underline">
-              {batch.adsetName || batch.batchName}
-            </Link>
-          </div>
-        );
-      },
-      meta: { label: "Meta Ad Set" }
-    },
-    {
-      id: "campaign",
-      accessorFn: (batch) => batch.campaignName ?? "",
-      header: ({ column }) => <DataTableColumnHeader column={column} title={t("campaignColumn")} />,
-      cell: ({ row }) => (
-        <p className="line-clamp-2 min-w-[180px] max-w-[260px] text-sm text-foreground" title={row.original.campaignName ?? undefined}>
-          {row.original.campaignName ?? EMPTY}
-        </p>
-      ),
-      meta: { label: t("campaignColumn") }
-    },
-    {
-      id: "landingpage",
-      accessorFn: (batch) => batch.landingPages[0] ?? "",
-      header: ({ column }) => <DataTableColumnHeader column={column} title={t("landingpageColumn")} />,
-      cell: ({ row }) => <LandingPageCell batch={row.original} t={t} />,
-      meta: { label: t("landingpageColumn") }
-    },
-    {
       id: "score",
       accessorFn: (batch) => batch.performanceScore.score,
       header: ({ column }) => <DataTableColumnHeader column={column} title="Score" />,
       cell: ({ row }) => (
-        <div>
-          <span className="font-heading text-xl tabular-nums text-primary">{row.original.performanceScore.score}</span>
-          <span className="ml-1 text-xs text-muted-foreground">/100</span>
-          <p className="mt-0.5 text-xs text-muted-foreground">Conf. {row.original.performanceScore.confidence}%</p>
+        <div className="whitespace-nowrap">
+          <span className="font-heading text-lg tabular-nums text-primary">{row.original.performanceScore.score}</span>
+          <span className="ml-0.5 text-[11px] text-muted-foreground">/100</span>
+          <p className="text-[11px] text-muted-foreground">Conf. {row.original.performanceScore.confidence}%</p>
         </div>
       ),
       meta: { label: "Score" }
     },
     {
-      id: "ads",
-      accessorFn: (batch) => batch.adCount,
-      header: ({ column }) => <DataTableColumnHeader column={column} title="Ads" />,
-      cell: ({ row }) => (
-        <div className="min-w-[96px]">
-          {numberCell(formatNumber(row.original.adCount), "font-medium text-foreground")}
-          <p className="text-xs text-muted-foreground">
-            {t("activeAdsCount", { active: formatNumber(row.original.activeAdCount), total: formatNumber(row.original.adCount) })}
-          </p>
-        </div>
-      ),
-      meta: { label: "Ads" }
+      id: "clicks",
+      accessorFn: (batch) => batch.metrics.clicks,
+      header: ({ column }) => <DataTableColumnHeader column={column} title={t("clicksColumn")} />,
+      cell: ({ row }) => numberCell(formatNumber(row.original.metrics.clicks)),
+      meta: { label: t("clicksColumn") }
     },
     {
-      accessorKey: "firstActiveDate",
-      header: ({ column }) => <DataTableColumnHeader column={column} title={tCreatives("firstActive")} />,
-      cell: ({ row }) => numberCell(row.original.firstActiveDate ? formatDate(row.original.firstActiveDate) : EMPTY),
-      meta: { label: tCreatives("firstActive") }
+      id: "ctr",
+      accessorFn: (batch) => batch.metrics.ctr ?? -1,
+      header: ({ column }) => <DataTableColumnHeader column={column} title="CTR" />,
+      cell: ({ row }) => numberCell(formatPercent(row.original.metrics.ctr)),
+      meta: { label: "CTR" }
+    },
+    {
+      id: "cpm",
+      accessorFn: (batch) => batch.metrics.cpm ?? Number.POSITIVE_INFINITY,
+      header: ({ column }) => <DataTableColumnHeader column={column} title="CPM" />,
+      cell: ({ row }) => numberCell(formatNullableCurrency(row.original.metrics.cpm)),
+      meta: { label: "CPM" }
     },
     {
       id: "spend",
@@ -251,13 +242,6 @@ function buildColumns(t: Translator, tCreatives: Translator, clientId: string, d
       header: ({ column }) => <DataTableColumnHeader column={column} title="Spend" />,
       cell: ({ row }) => numberCell(formatCurrency(row.original.metrics.spend), "font-medium text-foreground"),
       meta: { label: "Spend" }
-    },
-    {
-      id: "purchaseValue",
-      accessorFn: (batch) => batch.metrics.purchaseValue,
-      header: ({ column }) => <DataTableColumnHeader column={column} title={t("performanceSummaryRevenue")} />,
-      cell: ({ row }) => numberCell(formatCurrency(row.original.metrics.purchaseValue)),
-      meta: { label: t("performanceSummaryRevenue") }
     },
     {
       id: "purchases",
@@ -274,6 +258,47 @@ function buildColumns(t: Translator, tCreatives: Translator, clientId: string, d
       meta: { label: "ROAS" }
     },
     {
+      id: "purchaseValue",
+      accessorFn: (batch) => batch.metrics.purchaseValue,
+      header: ({ column }) => <DataTableColumnHeader column={column} title={t("performanceSummaryRevenue")} />,
+      cell: ({ row }) => numberCell(formatCurrency(row.original.metrics.purchaseValue)),
+      meta: { label: t("performanceSummaryRevenue") }
+    },
+    {
+      id: "frequency",
+      accessorFn: (batch) => batch.metrics.frequency ?? -1,
+      header: ({ column }) => <DataTableColumnHeader column={column} title={t("frequencyColumn")} />,
+      cell: ({ row }) => numberCell(row.original.metrics.frequency === null ? EMPTY : formatDecimal(row.original.metrics.frequency)),
+      meta: { label: t("frequencyColumn") }
+    },
+    {
+      id: "landingpage",
+      accessorFn: (batch) => batch.landingPages[0] ?? "",
+      header: ({ column }) => <DataTableColumnHeader column={column} title={t("landingpageColumn")} />,
+      cell: ({ row }) => <LandingPageCell batch={row.original} t={t} />,
+      meta: { label: t("landingpageColumn") }
+    },
+    {
+      id: "ads",
+      accessorFn: (batch) => batch.adCount,
+      header: ({ column }) => <DataTableColumnHeader column={column} title="Ads" />,
+      cell: ({ row }) => (
+        <div className="min-w-[88px] whitespace-nowrap">
+          {numberCell(formatNumber(row.original.adCount), "font-medium text-foreground")}
+          <p className="text-xs text-muted-foreground">
+            {t("activeAdsCount", { active: formatNumber(row.original.activeAdCount), total: formatNumber(row.original.adCount) })}
+          </p>
+        </div>
+      ),
+      meta: { label: "Ads" }
+    },
+    {
+      accessorKey: "firstActiveDate",
+      header: ({ column }) => <DataTableColumnHeader column={column} title={tCreatives("firstActive")} />,
+      cell: ({ row }) => numberCell(row.original.firstActiveDate ? formatDate(row.original.firstActiveDate) : EMPTY),
+      meta: { label: tCreatives("firstActive") }
+    },
+    {
       id: "cpa",
       accessorFn: (batch) => batch.metrics.costPerPurchase ?? Number.POSITIVE_INFINITY,
       header: ({ column }) => <DataTableColumnHeader column={column} title="CPA" />,
@@ -281,25 +306,11 @@ function buildColumns(t: Translator, tCreatives: Translator, clientId: string, d
       meta: { label: "CPA" }
     },
     {
-      id: "ctr",
-      accessorFn: (batch) => batch.metrics.ctr ?? -1,
-      header: ({ column }) => <DataTableColumnHeader column={column} title="CTR" />,
-      cell: ({ row }) => numberCell(formatPercent(row.original.metrics.ctr)),
-      meta: { label: "CTR" }
-    },
-    {
       id: "cpc",
       accessorFn: (batch) => batch.metrics.cpc ?? Number.POSITIVE_INFINITY,
       header: ({ column }) => <DataTableColumnHeader column={column} title="CPC" />,
       cell: ({ row }) => numberCell(formatNullableCurrency(row.original.metrics.cpc)),
       meta: { label: "CPC" }
-    },
-    {
-      id: "cpm",
-      accessorFn: (batch) => batch.metrics.cpm ?? Number.POSITIVE_INFINITY,
-      header: ({ column }) => <DataTableColumnHeader column={column} title="CPM" />,
-      cell: ({ row }) => numberCell(formatNullableCurrency(row.original.metrics.cpm)),
-      meta: { label: "CPM" }
     },
     {
       id: "reach",
@@ -316,11 +327,11 @@ function buildColumns(t: Translator, tCreatives: Translator, clientId: string, d
       meta: { label: "Impr." }
     },
     {
-      id: "frequency",
-      accessorFn: (batch) => batch.metrics.frequency ?? -1,
-      header: ({ column }) => <DataTableColumnHeader column={column} title="Freq." />,
-      cell: ({ row }) => numberCell(row.original.metrics.frequency === null ? EMPTY : formatDecimal(row.original.metrics.frequency)),
-      meta: { label: "Frequency" }
+      id: "outboundClicks",
+      accessorFn: (batch) => batch.metrics.outboundClicks,
+      header: ({ column }) => <DataTableColumnHeader column={column} title="Outbound Clicks" />,
+      cell: ({ row }) => numberCell(formatNumber(row.original.metrics.outboundClicks)),
+      meta: { label: "Outbound Clicks" }
     },
     {
       id: "hookRate",
@@ -351,22 +362,24 @@ function buildColumns(t: Translator, tCreatives: Translator, clientId: string, d
       cell: ({ row }) => {
         const batch = row.original;
         return (
-          <div className="flex min-w-[220px] items-center justify-end gap-3">
+          <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
             {batch.driveHref ? (
-              <a href={batch.driveHref} target="_blank" rel="noreferrer" title={t("folderLink")} className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-                <FolderOpen className="h-3.5 w-3.5" />
-                Drive
-              </a>
+              <Button asChild size="icon" variant="ghost" className="h-8 w-8 text-muted-foreground hover:text-foreground">
+                <a href={batch.driveHref} target="_blank" rel="noreferrer" title={`Drive – ${t("folderLink")}`} aria-label={`Drive – ${t("folderLink")}`}>
+                  <FolderOpen className="h-3.5 w-3.5" />
+                </a>
+              </Button>
             ) : null}
             {batch.adsManagerHref ? (
-              <a href={batch.adsManagerHref} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-                <ExternalLink className="h-3.5 w-3.5" />
-                {t("openInAdsManager")}
-              </a>
+              <Button asChild size="icon" variant="ghost" className="h-8 w-8 text-muted-foreground hover:text-foreground">
+                <a href={batch.adsManagerHref} target="_blank" rel="noreferrer" title={t("openInAdsManager")} aria-label={t("openInAdsManager")}>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </Button>
             ) : null}
-            <Button asChild size="sm" variant="default" className="h-8 gap-1.5">
+            <Button asChild size="sm" variant="default" className="h-8 gap-1 px-2.5 text-xs">
               <Link href={detailHref(batch)}>
-                {t("viewAds")}
+                Ads
                 <ArrowRight className="h-3.5 w-3.5" />
               </Link>
             </Button>
@@ -494,7 +507,8 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
           columns={columns}
           data={filteredRows}
           pageSize={pageSize}
-          minWidthClassName="min-w-[2600px]"
+          initialColumnVisibility={DEFAULT_COLUMN_VISIBILITY}
+          minWidthClassName="min-w-[1060px]"
           emptyLabel={batches.length === 0 ? t("emptyNoBatches") : t("emptyFiltered")}
           toolbarLeft={
             <Input
