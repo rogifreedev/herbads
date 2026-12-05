@@ -1,18 +1,26 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ColumnDef, VisibilityState } from "@tanstack/react-table";
-import { ArrowRight, ExternalLink, FolderOpen } from "lucide-react";
+import { ArrowDownRight, ArrowRight, ArrowUpRight, Clock, ExternalLink, FolderOpen, Loader2, Minus, PauseCircle, Sparkles, X } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
 import { DataTableColumnHeader } from "@/components/data-table-column-header";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { DataTable } from "@/components/ui/data-table";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { formatCurrency, formatDate, formatDecimal, formatNumber, formatPercent } from "@/lib/format";
+import type {
+  BatchAiAction,
+  BatchAiAnalysisResult,
+  BatchAiConfidence,
+  BatchAiRecommendation
+} from "@/lib/batch-performance-ai-rules";
 import {
   buildBatchPerformanceDetailHref,
   formatLandingPageShort,
@@ -27,6 +35,120 @@ import { cn } from "@/lib/utils";
 
 type SortKey = "spend" | "dailyBudget" | "score" | "clicks" | "roas" | "cpa" | "ctr" | "purchases" | "hookRate" | "outboundCvr";
 type StatusFilter = "ALL" | BatchPerformanceStatus;
+type AiActionFilter = "ALL" | BatchAiAction;
+
+const AI_ACTION_ORDER: BatchAiAction[] = ["scale_up", "hold", "scale_down", "pause", "too_early"];
+const AI_ACTION_RANK: Record<BatchAiAction, number> = {
+  scale_up: 5,
+  hold: 4,
+  scale_down: 3,
+  pause: 2,
+  too_early: 1
+};
+
+function aiRowClassName(action: BatchAiAction | undefined) {
+  if (action === "scale_up") {
+    return "bg-emerald-500/10 hover:bg-emerald-500/15 dark:bg-emerald-500/12 dark:hover:bg-emerald-500/20 [&_td:first-child]:border-l-4 [&_td:first-child]:border-l-emerald-500";
+  }
+  if (action === "hold") {
+    return "bg-sky-500/[0.06] hover:bg-sky-500/10 dark:bg-sky-400/10 dark:hover:bg-sky-400/15 [&_td:first-child]:border-l-4 [&_td:first-child]:border-l-sky-500";
+  }
+  if (action === "scale_down") {
+    return "bg-amber-500/10 hover:bg-amber-500/15 dark:bg-amber-500/12 dark:hover:bg-amber-500/20 [&_td:first-child]:border-l-4 [&_td:first-child]:border-l-amber-500";
+  }
+  if (action === "pause") {
+    return "bg-rose-500/10 hover:bg-rose-500/15 dark:bg-rose-500/12 dark:hover:bg-rose-500/20 [&_td:first-child]:border-l-4 [&_td:first-child]:border-l-rose-500";
+  }
+  if (action === "too_early") {
+    return "bg-muted/35 hover:bg-muted/50 [&_td:first-child]:border-l-4 [&_td:first-child]:border-l-muted-foreground/40";
+  }
+  return undefined;
+}
+
+function aiPillClassName(action: BatchAiAction) {
+  if (action === "scale_up") return "border-emerald-500/40 bg-emerald-500/15 text-emerald-800 hover:bg-emerald-500/25 dark:text-emerald-200";
+  if (action === "hold") return "border-sky-500/40 bg-sky-500/15 text-sky-800 hover:bg-sky-500/25 dark:text-sky-200";
+  if (action === "scale_down") return "border-amber-500/40 bg-amber-500/15 text-amber-900 hover:bg-amber-500/25 dark:text-amber-200";
+  if (action === "pause") return "border-rose-500/40 bg-rose-500/15 text-rose-800 hover:bg-rose-500/25 dark:text-rose-200";
+  return "border-border bg-muted/60 text-muted-foreground hover:bg-muted";
+}
+
+function AiActionIcon({ action, className = "h-3.5 w-3.5 shrink-0" }: { action: BatchAiAction; className?: string }) {
+  if (action === "scale_up") return <ArrowUpRight className={className} aria-hidden="true" />;
+  if (action === "scale_down") return <ArrowDownRight className={className} aria-hidden="true" />;
+  if (action === "pause") return <PauseCircle className={className} aria-hidden="true" />;
+  if (action === "too_early") return <Clock className={className} aria-hidden="true" />;
+  return <Minus className={className} aria-hidden="true" />;
+}
+
+function aiActionLabel(action: BatchAiAction, t: Translator) {
+  if (action === "scale_up") return t("aiActionScaleUp");
+  if (action === "hold") return t("aiActionHold");
+  if (action === "scale_down") return t("aiActionScaleDown");
+  if (action === "pause") return t("aiActionPause");
+  return t("aiActionTooEarly");
+}
+
+function aiConfidenceLabel(confidence: BatchAiConfidence, t: Translator) {
+  if (confidence === "high") return t("aiConfidenceHigh");
+  if (confidence === "low") return t("aiConfidenceLow");
+  return t("aiConfidenceMedium");
+}
+
+function AiRecommendationCell({
+  recommendation,
+  batch,
+  t
+}: {
+  recommendation: BatchAiRecommendation | undefined;
+  batch: BatchPerformanceItem;
+  t: Translator;
+}) {
+  if (!recommendation) return <span className="text-muted-foreground">{EMPTY}</span>;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className={cn(
+            "inline-flex max-w-[168px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-left text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            aiPillClassName(recommendation.action)
+          )}
+        >
+          <AiActionIcon action={recommendation.action} />
+          <span className="truncate">{recommendation.headline}</span>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="w-80 max-w-[calc(100vw-2rem)] space-y-2.5 border-herb-border bg-popover p-3.5 text-popover-foreground">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-semibold text-foreground">
+            <AiActionIcon action={recommendation.action} className="h-4 w-4 shrink-0" />
+            <span>{recommendation.headline}</span>
+          </div>
+          <Badge variant="outline" className="shrink-0 text-[10px]">
+            {t("aiConfidenceLabel", { level: aiConfidenceLabel(recommendation.confidence, t) })}
+          </Badge>
+        </div>
+        <p className="text-xs leading-relaxed text-foreground/90">{recommendation.reason}</p>
+        {recommendation.signals.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5">
+            {recommendation.signals.map((signal) => (
+              <Badge key={signal} variant="secondary" className="px-2 py-0.5 text-[10px] font-medium">
+                {signal}
+              </Badge>
+            ))}
+          </div>
+        ) : null}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-2 text-[11px] text-muted-foreground">
+          {recommendation.runningDays !== null ? (
+            <span>{t("aiRunningDays", { days: formatNumber(recommendation.runningDays) })}</span>
+          ) : null}
+          {batch.dailyBudgetSource === "campaign" ? <span>{t("aiCboNote")}</span> : null}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
 
 const EMPTY = "–";
 const NO_FOLDER = "__none__";
@@ -165,9 +287,35 @@ function LandingPageCell({ batch, t }: { batch: BatchPerformanceItem; t: Transla
   );
 }
 
-function buildColumns(t: Translator, tCreatives: Translator, clientId: string, dateRange?: InsightDateRange): ColumnDef<BatchPerformanceItem>[] {
+function buildColumns(
+  t: Translator,
+  tCreatives: Translator,
+  clientId: string,
+  dateRange?: InsightDateRange,
+  aiRecommendations?: Record<string, BatchAiRecommendation> | null
+): ColumnDef<BatchPerformanceItem>[] {
   const detailHref = (batch: BatchPerformanceItem) => buildBatchPerformanceDetailHref(clientId, batch.adsetId, dateRange);
   const numberCell = (value: string, className = "text-foreground") => <span className={cn("whitespace-nowrap tabular-nums", className)}>{value}</span>;
+  const aiColumns: ColumnDef<BatchPerformanceItem>[] = aiRecommendations
+    ? [
+        {
+          id: "aiRecommendation",
+          accessorFn: (batch) => {
+            const rec = aiRecommendations[batch.adsetId];
+            return rec ? AI_ACTION_RANK[rec.action] : 0;
+          },
+          header: ({ column }) => <DataTableColumnHeader column={column} title={t("aiColumn")} />,
+          cell: ({ row }) => (
+            <AiRecommendationCell
+              recommendation={aiRecommendations[row.original.adsetId]}
+              batch={row.original}
+              t={t}
+            />
+          ),
+          meta: { label: t("aiColumn") }
+        }
+      ]
+    : [];
 
   return [
     {
@@ -203,6 +351,7 @@ function buildColumns(t: Translator, tCreatives: Translator, clientId: string, d
       },
       meta: { label: "Batch" }
     },
+    ...aiColumns,
     {
       id: "score",
       accessorFn: (batch) => batch.performanceScore.score,
@@ -434,6 +583,118 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
   const [minSpend, setMinSpend] = useState("");
   const [minRoas, setMinRoas] = useState("");
   const [minCtr, setMinCtr] = useState("");
+  const analysisScopeKey = `${clientId}:${dateRange?.range ?? ""}:${dateRange?.since ?? ""}:${dateRange?.until ?? ""}`;
+  const [aiState, setAiState] = useState<{
+    scopeKey: string;
+    result: BatchAiAnalysisResult | null;
+    actionFilter: AiActionFilter;
+    loading: boolean;
+    error: string | null;
+  }>({ scopeKey: analysisScopeKey, result: null, actionFilter: "ALL", loading: false, error: null });
+  const aiAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      aiAbortRef.current?.abort();
+      aiAbortRef.current = null;
+    };
+  }, [analysisScopeKey]);
+
+  const activeAiState = aiState.scopeKey === analysisScopeKey ? aiState : null;
+  const aiResult = activeAiState?.result ?? null;
+  const aiActionFilter: AiActionFilter = activeAiState?.actionFilter ?? "ALL";
+  const aiLoading = activeAiState?.loading ?? false;
+  const aiError = activeAiState?.error ?? null;
+  const aiRecommendations = aiResult?.recommendations ?? null;
+
+  function setAiActionFilter(next: AiActionFilter | ((current: AiActionFilter) => AiActionFilter)) {
+    setAiState((prev) => {
+      const current = prev.scopeKey === analysisScopeKey ? prev.actionFilter : "ALL";
+      const resolved = typeof next === "function" ? next(current) : next;
+      return prev.scopeKey === analysisScopeKey
+        ? { ...prev, actionFilter: resolved }
+        : { scopeKey: analysisScopeKey, result: null, actionFilter: resolved, loading: false, error: null };
+    });
+  }
+
+  function clearAiResult() {
+    aiAbortRef.current?.abort();
+    aiAbortRef.current = null;
+    setAiState({ scopeKey: analysisScopeKey, result: null, actionFilter: "ALL", loading: false, error: null });
+  }
+
+  const aiCounts = useMemo(() => {
+    const counts: Record<BatchAiAction, number> = { scale_up: 0, hold: 0, scale_down: 0, pause: 0, too_early: 0 };
+    if (!aiRecommendations) return counts;
+    for (const rec of Object.values(aiRecommendations)) {
+      counts[rec.action] += 1;
+    }
+    return counts;
+  }, [aiRecommendations]);
+
+  async function runAiAnalysis() {
+    if (aiLoading) return;
+    const scope = analysisScopeKey;
+    aiAbortRef.current?.abort();
+    const controller = new AbortController();
+    aiAbortRef.current = controller;
+    setAiState((prev) => ({
+      scopeKey: scope,
+      result: prev.scopeKey === scope ? prev.result : null,
+      actionFilter: "ALL",
+      loading: true,
+      error: null
+    }));
+    try {
+      const response = await fetch(`/api/clients/${encodeURIComponent(clientId)}/batches/performance/analyze`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          since: dateRange?.since ?? undefined,
+          until: dateRange?.until ?? undefined,
+          range: dateRange?.range ?? undefined,
+          locale: locale === "it" ? "it" : "de"
+        })
+      });
+      const payload = (await response.json().catch(() => null)) as (BatchAiAnalysisResult & { errorCode?: string }) | null;
+      if (aiAbortRef.current !== controller) return;
+      if (!response.ok || !payload || !payload.recommendations) {
+        const code = payload?.errorCode;
+        const message =
+          code === "busy"
+            ? t("aiErrorBusy")
+            : code === "unavailable"
+              ? t("aiErrorUnavailable")
+              : code === "timeout"
+                ? t("aiErrorTimeout")
+                : t("aiErrorGeneric");
+        setAiState((prev) => ({
+          scopeKey: scope,
+          result: prev.scopeKey === scope ? prev.result : null,
+          actionFilter: "ALL",
+          loading: false,
+          error: message
+        }));
+        return;
+      }
+      setAiState({ scopeKey: scope, result: payload, actionFilter: "ALL", loading: false, error: null });
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") return;
+      if (aiAbortRef.current !== controller) return;
+      setAiState((prev) => ({
+        scopeKey: scope,
+        result: prev.scopeKey === scope ? prev.result : null,
+        actionFilter: "ALL",
+        loading: false,
+        error: t("aiErrorGeneric")
+      }));
+    } finally {
+      if (aiAbortRef.current === controller) {
+        aiAbortRef.current = null;
+      }
+    }
+  }
 
   const queryTokens = useMemo(() => query.trim().toLowerCase().split(/\s+/).filter(Boolean), [query]);
   const minSpendValue = numericInput(minSpend);
@@ -469,6 +730,7 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
   const filteredRows = useMemo(() => batches
     .filter((batch) => status === "ALL" || batch.status === status)
     .filter((batch) => !onlyActive || isActiveBatchAdSet(batch))
+    .filter((batch) => aiActionFilter === "ALL" || aiRecommendations?.[batch.adsetId]?.action === aiActionFilter)
     .filter((batch) => campaign === null || batch.campaignName === campaign)
     .filter((batch) => folder === null || (batch.sourceFolderId ?? NO_FOLDER) === folder)
     .filter((batch) => !onlyWithSpend || batch.metrics.spend > 0)
@@ -484,11 +746,18 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
       return queryTokens.every((token) => haystack.includes(token));
     })
     .sort((left, right) => sortValue(right, sort) - sortValue(left, sort) || left.batchName.localeCompare(right.batchName, locale) || (left.versionNumber ?? 0) - (right.versionNumber ?? 0)),
-  [batches, campaign, folder, locale, minCtrValue, minRoasValue, minSpendValue, onlyActive, onlyWithSpend, queryTokens, sort, status]);
+  [aiActionFilter, aiRecommendations, batches, campaign, folder, locale, minCtrValue, minRoasValue, minSpendValue, onlyActive, onlyWithSpend, queryTokens, sort, status]);
 
-  const columns = useMemo(() => buildColumns(t, tCreatives, clientId, dateRange), [clientId, dateRange, t, tCreatives]);
+  const columns = useMemo(
+    () => buildColumns(t, tCreatives, clientId, dateRange, aiRecommendations),
+    [aiRecommendations, clientId, dateRange, t, tCreatives]
+  );
+  const getRowClassName = useCallback(
+    (batch: BatchPerformanceItem) => (aiRecommendations ? aiRowClassName(aiRecommendations[batch.adsetId]?.action) : undefined),
+    [aiRecommendations]
+  );
   const hasAdvancedFilters = Boolean(minSpend || minRoas || minCtr);
-  const hasFilters = Boolean(query) || status !== "ALL" || !onlyActive || campaign !== null || folder !== null || onlyWithSpend || sort !== "spend" || hasAdvancedFilters;
+  const hasFilters = Boolean(query) || status !== "ALL" || !onlyActive || aiActionFilter !== "ALL" || campaign !== null || folder !== null || onlyWithSpend || sort !== "spend" || hasAdvancedFilters;
   const statusLabel = status === "ALL" ? tCommon("all") : batchStatusLabel(status, t);
   const folderLabel = folder === null ? undefined : folderOptions.find(([id]) => id === folder)?.[1].label;
 
@@ -509,6 +778,7 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
     setQuery("");
     setStatus("ALL");
     setOnlyActive(true);
+    setAiActionFilter("ALL");
     setCampaign(null);
     setFolder(null);
     setOnlyWithSpend(false);
@@ -523,12 +793,67 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
       <CardHeader className="pb-3">
         <CardTitle className="text-foreground">Batch Ranking</CardTitle>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-3">
+        {aiError ? (
+          <Alert variant="warning">
+            <AlertDescription>{aiError}</AlertDescription>
+          </Alert>
+        ) : null}
+        {aiResult ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-herb-border bg-secondary/40 px-3 py-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                {t("aiSummaryTitle")}
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant={aiActionFilter === "ALL" ? "default" : "outline"}
+                className="h-7 px-2.5 text-xs"
+                onClick={() => setAiActionFilter("ALL")}
+              >
+                {tCommon("allWithCount", { count: formatNumber(aiResult.analyzedCount + aiResult.tooEarlyCount) })}
+              </Button>
+              {AI_ACTION_ORDER.filter((action) => aiCounts[action] > 0).map((action) => (
+                <button
+                  key={action}
+                  type="button"
+                  onClick={() => setAiActionFilter((current) => (current === action ? "ALL" : action))}
+                  className={cn(
+                    "inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors",
+                    aiPillClassName(action),
+                    aiActionFilter === action && "ring-2 ring-ring ring-offset-1 ring-offset-background"
+                  )}
+                >
+                  <AiActionIcon action={action} className="h-3 w-3 shrink-0" />
+                  <span>{aiActionLabel(action, t)}</span>
+                  <span className="opacity-75">({formatNumber(aiCounts[action])})</span>
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              {aiResult.model ? <span className="hidden font-mono text-[11px] sm:inline">{aiResult.model}</span> : null}
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                className="h-7 w-7"
+                title={t("aiClear")}
+                aria-label={t("aiClear")}
+                onClick={clearAiResult}
+              >
+                <X className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+        ) : null}
         <DataTable
           columns={columns}
           data={filteredRows}
           pageSize={pageSize}
           initialColumnVisibility={DEFAULT_COLUMN_VISIBILITY}
+          getRowClassName={getRowClassName}
           minWidthClassName="min-w-[1060px]"
           emptyLabel={batches.length === 0 ? t("emptyNoBatches") : t("emptyFiltered")}
           toolbarLeft={
@@ -545,6 +870,18 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
               <span className="text-xs text-muted-foreground">
                 {tCommon("countOfTotal", { filtered: formatNumber(filteredRows.length), total: formatNumber(batches.length) })}
               </span>
+              <Button
+                type="button"
+                size="sm"
+                variant={aiResult ? "outline" : "default"}
+                disabled={aiLoading || activeCount === 0}
+                onClick={runAiAnalysis}
+                title={activeCount === 0 ? t("aiNoActiveAdsets") : t("aiAnalyzeTooltip")}
+                className={cn("gap-1.5", aiResult ? "border-primary/50 text-primary hover:bg-primary/10" : "")}
+              >
+                {aiLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />}
+                {aiLoading ? t("aiAnalyzing") : t("aiAnalyze")}
+              </Button>
               <FilterDropdown label={tCommon("status")} activeLabel={statusLabel}>
                 <FilterChip active={status === "ALL"} onClick={() => selectStatus("ALL")}>{tCommon("allWithCount", { count: formatNumber(batches.length) })}</FilterChip>
                 {STATUSES.map((value) => (

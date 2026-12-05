@@ -35,6 +35,7 @@ type DataTableProps<TData, TValue> = {
   pageSize?: number;
   initialPageIndex?: number;
   initialColumnVisibility?: VisibilityState;
+  getRowClassName?: (row: TData) => string | undefined;
   minWidthClassName?: string;
   toolbarLeft?: React.ReactNode;
   toolbarActions?: React.ReactNode;
@@ -46,7 +47,7 @@ type DataTableProps<TData, TValue> = {
   };
 };
 
-export function DataTable<TData, TValue>({ columns, data, emptyLabel, pageSize = 10, initialPageIndex = 0, initialColumnVisibility, minWidthClassName, toolbarLeft, toolbarActions, serverPagination }: DataTableProps<TData, TValue>) {
+export function DataTable<TData, TValue>({ columns, data, emptyLabel, pageSize = 10, initialPageIndex = 0, initialColumnVisibility, getRowClassName, minWidthClassName, toolbarLeft, toolbarActions, serverPagination }: DataTableProps<TData, TValue>) {
   const t = useTranslations("common");
   const [sorting, setSorting] = React.useState<SortingState>([]);
   const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>([]);
@@ -126,7 +127,7 @@ export function DataTable<TData, TValue>({ columns, data, emptyLabel, pageSize =
           <TableBody>
             {table.getRowModel().rows.length > 0 ? (
               table.getRowModel().rows.map((row) => (
-                <TableRow key={row.id} data-state={row.getIsSelected() && "selected"}>
+                <TableRow key={row.id} data-state={row.getIsSelected() && "selected"} className={getRowClassName?.(row.original)}>
                   {row.getVisibleCells().map((cell) => (
                     <TableCell key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</TableCell>
                   ))}
