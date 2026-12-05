@@ -58,7 +58,12 @@ export function SidebarNavItem({ item, activeClientId, onNavigate }: SidebarNavI
             <SidebarMenuSub>
               {item.children?.map((child) => {
                 const childHref = resolveClientHref(child.href, activeClientId);
-                const childActive = pathname === childHref;
+                const childActive =
+                  pathname === childHref ||
+                  (child.activeHrefs?.some((href) => {
+                    const resolved = resolveClientHref(href, activeClientId);
+                    return pathname === resolved || pathname.startsWith(`${resolved}/`);
+                  }) ?? false);
 
                 return (
                   <SidebarMenuSubItem key={child.title}>

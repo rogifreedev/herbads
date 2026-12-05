@@ -43,6 +43,7 @@ export function getPageTitle(pathname: string): string {
   if (pathname.startsWith("/clients") && pathname.includes("/iterations")) return "nav.iterations";
   if (pathname.startsWith("/clients") && pathname.includes("/prediction-tool/history")) return "nav.predictionHistory";
   if (pathname.startsWith("/clients") && pathname.includes("/prediction-tool")) return "nav.predictionTool";
+  if (pathname.startsWith("/clients") && pathname.includes("/batches/performance")) return "nav.batchPerformance";
   if (pathname.startsWith("/clients") && pathname.includes("/batches/settings")) return "nav.batchSettings";
   if (pathname.startsWith("/clients") && pathname.includes("/batches")) return "nav.batches";
   if (pathname.startsWith("/clients") && pathname.includes("/adsets/")) return "nav.adSet";

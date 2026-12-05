@@ -67,8 +67,12 @@ export const navItems: NavItem[] = [
     title: "batches",
     href: "/clients/[clientId]/batches",
     icon: FolderKanban,
+    activeHrefs: [
+      "/clients/[clientId]/batches"
+    ],
     children: [
       { title: "batches", href: "/clients/[clientId]/batches" },
+      { title: "performance", href: "/clients/[clientId]/batches/performance", activeHrefs: ["/clients/[clientId]/batches/performance"] },
       { title: "uploads", href: "/uploads" },
       { title: "settings", href: "/clients/[clientId]/batches/settings" }
     ]
