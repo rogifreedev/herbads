@@ -181,6 +181,8 @@
     "selectClient": "Seleziona partner",
     "switchClient": "Cambia partner",
     "noClientCreated": "Nessun partner creato",
+    "searchClient": "Cerca partner o account pubbl.…",
+    "showingClientsHint": "{visible} di {total} partner – cerca per filtrare",
     "saving": "Salvataggio…",
     "refresh": "Aggiorna",
     "all": "Tutti",

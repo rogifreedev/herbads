@@ -181,6 +181,8 @@
     "selectClient": "Partner wählen",
     "switchClient": "Partner wechseln",
     "noClientCreated": "Kein Partner angelegt",
+    "searchClient": "Partner oder Ad-Account suchen…",
+    "showingClientsHint": "{visible} von {total} Partnern – zum Filtern suchen",
     "saving": "Speichert…",
     "refresh": "Aktualisieren",
     "all": "Alle",
