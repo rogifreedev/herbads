@@ -15,6 +15,52 @@ export type BatchAiRecommendation = {
   reason: string;
   signals: string[];
   runningDays: number | null;
+  campaignRecommendation?: CampaignBudgetRecommendation | null;
+};
+
+export type CampaignPerformanceSummary = {
+  campaignId: string;
+  metaCampaignId: string | null;
+  campaignName: string;
+  dailyBudget: number | null;
+  activeAdSetCount: number;
+  runningDays: number;
+  spend: number;
+  purchases: number;
+  purchaseValue: number;
+  cac: number | null;
+  roas: number | null;
+  ctr: number | null;
+  cpm: number | null;
+  frequency: number | null;
+};
+
+export type CampaignBudgetAction = "scale_up" | "hold" | "scale_down" | "too_early";
+
+export type CampaignBudgetRecommendation = {
+  campaignId: string;
+  action: CampaignBudgetAction;
+  budgetDeltaPct: number | null;
+  headline: string;
+  reason: string;
+  performance: CampaignPerformanceSummary;
+};
+
+export type BatchMetaActionInput =
+  | { action: "update_adset_budget"; adsetId: string; dailyBudget: number; confirmLargeChange?: boolean }
+  | { action: "update_campaign_budget"; campaignId: string; dailyBudget: number; confirmLargeChange?: boolean }
+  | { action: "pause_adset"; adsetId: string };
+
+export type BatchMetaActionResult = {
+  action: BatchMetaActionInput["action"];
+  targetId: string;
+  metaId: string;
+  dailyBudget?: number | null;
+  previousDailyBudget?: number | null;
+  currency?: string | null;
+  status?: string | null;
+  effectiveStatus?: string | null;
+  updatedAt: string;
 };
 
 export type BatchAiAnalysisBenchmarks = {
@@ -318,6 +364,173 @@ export function parseAndValidateAiRecommendations(
       reason: defaultReason("hold", locale),
       signals: [],
       runningDays: target.runningDays
+    };
+  }
+
+  return result;
+}
+
+function currencyFractionDigits(currency: string | null | undefined): number {
+  const code = (currency ?? "").trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(code)) return 2;
+  try {
+    return new Intl.NumberFormat("en", { style: "currency", currency: code }).resolvedOptions().maximumFractionDigits ?? 2;
+  } catch {
+    return 2;
+  }
+}
+
+/**
+ * Applies a percentage delta to a daily budget and rounds it to a Meta-friendly value
+ * (whole units for budgets >= 10 or zero-decimal currencies, cents below 10).
+ */
+export function computeSuggestedDailyBudget(
+  currentBudget: number | null,
+  deltaPct: number | null,
+  currency?: string | null
+): number | null {
+  if (currentBudget === null || !Number.isFinite(currentBudget) || currentBudget <= 0) return null;
+  if (deltaPct === null || !Number.isFinite(deltaPct) || deltaPct === 0) return currentBudget;
+
+  const raw = currentBudget * (1 + deltaPct / 100);
+  const digits = currencyFractionDigits(currency);
+  if (digits === 0) return Math.max(1, Math.round(raw));
+  if (raw >= 10) return Math.max(1, Math.round(raw));
+  return Math.max(1, Math.round(raw * 100) / 100);
+}
+
+/** True when a budget change needs explicit confirmation (non-finite, > 10,000 or more than doubling). */
+export function isLargeBudgetJump(currentBudget: number | null, nextBudget: number): boolean {
+  if (!Number.isFinite(nextBudget)) return true;
+  if (nextBudget > 10_000) return true;
+  return currentBudget !== null && currentBudget > 0 && nextBudget > currentBudget * 2;
+}
+
+export function buildTooEarlyCampaignRecommendation(
+  performance: CampaignPerformanceSummary,
+  locale: BatchAiLocale
+): CampaignBudgetRecommendation {
+  const clampedDays = Math.max(
+    0,
+    Math.min(MIN_RUNNING_DAYS_FOR_RECOMMENDATION - 1, Math.floor(Number.isFinite(performance.runningDays) ? performance.runningDays : 0))
+  );
+  const min = MIN_RUNNING_DAYS_FOR_RECOMMENDATION;
+
+  if (locale === "it") {
+    return {
+      campaignId: performance.campaignId,
+      action: "too_early",
+      budgetDeltaPct: null,
+      headline: `CBO troppo presto (${clampedDays}/${min} g.)`,
+      reason:
+        clampedDays === 0
+          ? `La campagna CBO non ha ancora giorni di consegna attivi. Attendi almeno ${min} giorni di dati prima di modificare il budget della campagna.`
+          : `La campagna CBO è attiva da ${clampedDays} giorni (minimo ${min}). Ancora troppo presto per una raccomandazione affidabile sul budget della campagna.`,
+      performance: { ...performance, runningDays: clampedDays }
+    };
+  }
+
+  return {
+    campaignId: performance.campaignId,
+    action: "too_early",
+    budgetDeltaPct: null,
+    headline: `CBO Lernphase (${clampedDays}/${min} T.)`,
+    reason:
+      clampedDays === 0
+        ? `Diese CBO-Kampagne hat noch keine aktiven Auslieferungstage. Erst ab ${min} Tagen Laufzeit gibt es eine Kampagnen-Budget-Empfehlung.`
+        : `Diese CBO-Kampagne läuft erst seit ${clampedDays} von mindestens ${min} Tagen. Noch zu wenig Daten für eine belastbare Kampagnen-Budget-Empfehlung.`,
+    performance: { ...performance, runningDays: clampedDays }
+  };
+}
+
+type MatureCampaignAction = Exclude<CampaignBudgetAction, "too_early">;
+const VALID_CAMPAIGN_ACTIONS = new Set<MatureCampaignAction>(["scale_up", "hold", "scale_down"]);
+
+function clampCampaignDelta(action: MatureCampaignAction, rawDelta: unknown): number | null {
+  if (action === "hold") return null;
+  const parsed = typeof rawDelta === "number" ? rawDelta : typeof rawDelta === "string" ? Number(rawDelta) : Number.NaN;
+  if (action === "scale_up") {
+    if (!Number.isFinite(parsed)) return 20;
+    return Math.min(30, Math.max(10, Math.abs(Math.round(parsed))));
+  }
+  if (!Number.isFinite(parsed)) return -20;
+  return Math.max(-30, Math.min(-10, -Math.abs(Math.round(parsed))));
+}
+
+function defaultCampaignHeadline(action: MatureCampaignAction, delta: number | null, locale: BatchAiLocale): string {
+  if (locale === "it") {
+    if (action === "scale_up") return `Budget CBO +${delta ?? 20} %`;
+    if (action === "scale_down") return `Budget CBO ${delta ?? -20} %`;
+    return "Mantieni budget CBO";
+  }
+  if (action === "scale_up") return `CBO-Budget +${delta ?? 20} %`;
+  if (action === "scale_down") return `CBO-Budget ${delta ?? -20} %`;
+  return "CBO-Budget halten";
+}
+
+function defaultCampaignReason(action: MatureCampaignAction, locale: BatchAiLocale): string {
+  if (locale === "it") {
+    if (action === "scale_up") return "La campagna CBO nel complesso performa meglio della media dell'account; spazio per aumentare il budget della campagna.";
+    if (action === "scale_down") return "La campagna CBO nel complesso ha un CAC elevato o un ROAS debole rispetto all'account; ridurre il budget della campagna.";
+    return "La campagna CBO mostra segnali complessivi nella media o misti; mantenere il budget della campagna e monitorare.";
+  }
+  if (action === "scale_up") return "Die gesamte CBO-Kampagne performt besser als der Account-Schnitt; das Kampagnenbudget kann kontrolliert erhöht werden.";
+  if (action === "scale_down") return "Die gesamte CBO-Kampagne liegt beim CAC über bzw. beim ROAS unter dem Account-Niveau; Kampagnenbudget reduzieren.";
+  return "Die gesamte CBO-Kampagne zeigt solide bzw. gemischte Kennzahlen; Kampagnenbudget halten und weiter beobachten.";
+}
+
+/**
+ * Validates LLM campaign-level (CBO) budget recommendations. Campaigns below the minimum running days
+ * always get a deterministic "too_early" entry; mature campaigns omitted by the model fall back to "hold".
+ */
+export function parseAndValidateCampaignRecommendations(
+  rawPayload: unknown,
+  campaigns: CampaignPerformanceSummary[],
+  locale: BatchAiLocale
+): Record<string, CampaignBudgetRecommendation> {
+  const record = rawPayload && typeof rawPayload === "object" ? (rawPayload as Record<string, unknown>) : {};
+  const list = Array.isArray(record.campaignRecommendations) ? record.campaignRecommendations : [];
+  const campaignById = new Map(campaigns.map((campaign) => [campaign.campaignId, campaign]));
+  const result: Record<string, CampaignBudgetRecommendation> = {};
+
+  for (const campaign of campaigns) {
+    if (campaign.runningDays < MIN_RUNNING_DAYS_FOR_RECOMMENDATION) {
+      result[campaign.campaignId] = buildTooEarlyCampaignRecommendation(campaign, locale);
+    }
+  }
+
+  for (const entry of list) {
+    if (!entry || typeof entry !== "object") continue;
+    const item = entry as Record<string, unknown>;
+    const campaignId = typeof item.campaignId === "string" ? item.campaignId.trim() : "";
+    const campaign = campaignById.get(campaignId);
+    if (!campaign || result[campaignId]) continue;
+
+    const rawAction = typeof item.action === "string" ? item.action.trim().toLowerCase() : "";
+    const action: MatureCampaignAction = VALID_CAMPAIGN_ACTIONS.has(rawAction as MatureCampaignAction)
+      ? (rawAction as MatureCampaignAction)
+      : "hold";
+    const budgetDeltaPct = clampCampaignDelta(action, item.budgetDeltaPct);
+
+    result[campaignId] = {
+      campaignId,
+      action,
+      budgetDeltaPct,
+      headline: cleanShortText(item.headline, 48) || defaultCampaignHeadline(action, budgetDeltaPct, locale),
+      reason: cleanShortText(item.reason, 420) || defaultCampaignReason(action, locale),
+      performance: campaign
+    };
+  }
+
+  for (const campaign of campaigns) {
+    if (result[campaign.campaignId]) continue;
+    result[campaign.campaignId] = {
+      campaignId: campaign.campaignId,
+      action: "hold",
+      budgetDeltaPct: null,
+      headline: defaultCampaignHeadline("hold", null, locale),
+      reason: defaultCampaignReason("hold", locale),
+      performance: campaign
     };
   }
 

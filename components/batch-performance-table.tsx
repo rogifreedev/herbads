@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ColumnDef, VisibilityState } from "@tanstack/react-table";
-import { ArrowDownRight, ArrowRight, ArrowUpRight, Clock, ExternalLink, FolderOpen, Loader2, Minus, PauseCircle, Sparkles, X } from "lucide-react";
+import { AlertTriangle, ArrowDownRight, ArrowRight, ArrowUpRight, CheckCircle2, Clock, ExternalLink, FolderOpen, Loader2, Minus, PauseCircle, Sparkles, X } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
+import { toast } from "sonner";
 import { DataTableColumnHeader } from "@/components/data-table-column-header";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -15,11 +16,16 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuSepar
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { formatCurrency, formatDate, formatDecimal, formatNumber, formatPercent } from "@/lib/format";
-import type {
-  BatchAiAction,
-  BatchAiAnalysisResult,
-  BatchAiConfidence,
-  BatchAiRecommendation
+import {
+  computeSuggestedDailyBudget,
+  isLargeBudgetJump,
+  type BatchAiAction,
+  type BatchAiAnalysisResult,
+  type BatchAiConfidence,
+  type BatchAiRecommendation,
+  type BatchMetaActionInput,
+  type BatchMetaActionResult,
+  type CampaignBudgetRecommendation
 } from "@/lib/batch-performance-ai-rules";
 import {
   buildBatchPerformanceDetailHref,
@@ -95,16 +101,356 @@ function aiConfidenceLabel(confidence: BatchAiConfidence, t: Translator) {
   return t("aiConfidenceMedium");
 }
 
+type BatchMetaActionErrorDetails = {
+  previousDailyBudget?: number;
+  requestedDailyBudget?: number;
+  metaMessage?: string;
+};
+
+type BatchMetaActionOutcome =
+  | { ok: true; result: BatchMetaActionResult }
+  | { ok: false; errorCode: string; details: BatchMetaActionErrorDetails | null };
+
+type AiCellActions = {
+  clientId: string;
+  onAdSetBudgetUpdated: (adsetId: string, dailyBudget: number) => void;
+  onCampaignBudgetUpdated: (campaignId: string, dailyBudget: number) => void;
+  onAdSetPaused: (adsetId: string) => void;
+};
+
+async function postBatchMetaAction(clientId: string, input: BatchMetaActionInput): Promise<BatchMetaActionOutcome> {
+  try {
+    const response = await fetch(`/api/clients/${encodeURIComponent(clientId)}/batches/performance/action`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input)
+    });
+    const payload = (await response.json().catch(() => null)) as
+      | (Partial<BatchMetaActionResult> & { errorCode?: string; details?: BatchMetaActionErrorDetails })
+      | null;
+    if (!response.ok || !payload || payload.errorCode) {
+      return { ok: false, errorCode: payload?.errorCode ?? "generic", details: payload?.details ?? null };
+    }
+    return { ok: true, result: payload as BatchMetaActionResult };
+  } catch {
+    return { ok: false, errorCode: "network", details: null };
+  }
+}
+
+function batchMetaActionErrorMessage(errorCode: string, details: BatchMetaActionErrorDetails | null, t: Translator) {
+  if (errorCode === "metaUnavailable") return t("aiActionErrorMetaUnavailable");
+  if (errorCode === "unsupportedBudgetType") return t("aiActionErrorUnsupported");
+  if (errorCode === "busy") return t("aiActionErrorBusy");
+  if (errorCode === "confirmLargeChangeRequired") return t("aiActionErrorConfirm");
+  const generic = t("aiActionErrorGeneric");
+  return details?.metaMessage ? `${generic} (${details.metaMessage})` : generic;
+}
+
+function formatBudgetAmount(value: number) {
+  return formatCurrency(value, Number.isInteger(value) ? 0 : 2);
+}
+
+function formatBudgetInput(value: number | null) {
+  if (value === null) return "";
+  return Number.isInteger(value) ? String(value) : value.toFixed(2).replace(".", ",");
+}
+
+function parseBudgetInput(value: string) {
+  const parsed = numericInput(value);
+  if (parsed === null || parsed <= 0) return null;
+  return Math.round(parsed * 100) / 100;
+}
+
+function formatBudgetDelta(current: number, next: number) {
+  if (current <= 0) return null;
+  const rounded = Math.round(((next - current) / current) * 100);
+  const sign = rounded > 0 ? "+" : rounded < 0 ? "−" : "±";
+  return `${sign}${formatNumber(Math.abs(rounded))} %`;
+}
+
+function ActionError({ message }: { message: string | null }) {
+  if (!message) return null;
+  return (
+    <p role="alert" className="flex items-start gap-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-1.5 text-[11px] leading-snug text-rose-800 dark:text-rose-200">
+      <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span>{message}</span>
+    </p>
+  );
+}
+
+function BudgetApplyControl({
+  currentBudget,
+  suggestedBudget,
+  acceptLabel,
+  appliedMessage,
+  onApply,
+  onApplied,
+  t
+}: {
+  currentBudget: number;
+  suggestedBudget: number | null;
+  acceptLabel: string;
+  appliedMessage: (amount: string) => string;
+  onApply: (dailyBudget: number, confirmLargeChange: boolean) => Promise<BatchMetaActionOutcome>;
+  onApplied: (dailyBudget: number) => void;
+  t: Translator;
+}) {
+  const inputId = useId();
+  const confirmId = useId();
+  const [value, setValue] = useState(() => formatBudgetInput(suggestedBudget ?? currentBudget));
+  const [confirmed, setConfirmed] = useState(false);
+  const [serverConfirmFor, setServerConfirmFor] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [appliedAmount, setAppliedAmount] = useState<number | null>(null);
+
+  const parsed = parseBudgetInput(value);
+  const unchanged = parsed !== null && Math.abs(parsed - currentBudget) < 0.005;
+  const needsConfirm = parsed !== null && !unchanged && (isLargeBudgetJump(currentBudget, parsed) || serverConfirmFor === parsed);
+  const delta = parsed !== null ? formatBudgetDelta(currentBudget, parsed) : null;
+  const disabled = saving || parsed === null || unchanged || (needsConfirm && !confirmed);
+
+  async function handleApply() {
+    if (parsed === null || disabled) return;
+    const amount = parsed;
+    setSaving(true);
+    setError(null);
+    setAppliedAmount(null);
+    const outcome = await onApply(amount, needsConfirm && confirmed);
+    setSaving(false);
+    if (!outcome.ok) {
+      if (outcome.errorCode === "confirmLargeChangeRequired") {
+        setServerConfirmFor(amount);
+        setConfirmed(false);
+      }
+      setError(batchMetaActionErrorMessage(outcome.errorCode, outcome.details, t));
+      return;
+    }
+    const applied = outcome.result.dailyBudget ?? amount;
+    onApplied(applied);
+    setAppliedAmount(applied);
+    setValue(formatBudgetInput(applied));
+    setConfirmed(false);
+    setServerConfirmFor(null);
+    toast.success(appliedMessage(formatBudgetAmount(applied)));
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="grid gap-1">
+        <label htmlFor={inputId} className="text-[11px] font-medium text-muted-foreground">
+          {t("aiNewBudgetLabel")}
+        </label>
+        <Input
+          id={inputId}
+          value={value}
+          onChange={(event) => {
+            setValue(event.target.value);
+            setConfirmed(false);
+            setAppliedAmount(null);
+            setError(null);
+          }}
+          inputMode="decimal"
+          autoComplete="off"
+          disabled={saving}
+          aria-invalid={parsed === null}
+          className="h-8 text-sm tabular-nums"
+        />
+      </div>
+      {parsed !== null ? (
+        <p className="text-[11px] tabular-nums text-muted-foreground">
+          <span>{formatBudgetAmount(currentBudget)}</span>
+          <span className="mx-1">→</span>
+          <span className="font-semibold text-foreground">{formatBudgetAmount(parsed)}</span>
+          {delta ? <span className="ml-1">({delta})</span> : null}
+        </p>
+      ) : null}
+      {needsConfirm ? (
+        <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-snug text-amber-900 dark:text-amber-200">
+          <input
+            id={confirmId}
+            type="checkbox"
+            checked={confirmed}
+            onChange={(event) => setConfirmed(event.target.checked)}
+            disabled={saving}
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-amber-600"
+          />
+          <label htmlFor={confirmId}>{t("aiConfirmLargeJump")}</label>
+        </div>
+      ) : null}
+      <Button type="button" size="sm" className="h-8 w-full gap-1.5 text-xs" disabled={disabled} onClick={handleApply}>
+        {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
+        {saving ? t("aiApplying") : acceptLabel}
+      </Button>
+      {appliedAmount !== null ? (
+        <p role="status" className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          {appliedMessage(formatBudgetAmount(appliedAmount))}
+        </p>
+      ) : null}
+      <ActionError message={error} />
+    </div>
+  );
+}
+
+function CampaignKpi({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0 rounded-md bg-background/70 px-1.5 py-1">
+      <p className="text-[10px] uppercase tracking-wide text-muted-foreground">{label}</p>
+      <p className="truncate text-xs font-semibold tabular-nums text-foreground">{value}</p>
+    </div>
+  );
+}
+
+function CampaignBudgetSection({
+  batch,
+  campaignRecommendation,
+  actions,
+  t
+}: {
+  batch: BatchPerformanceItem;
+  campaignRecommendation: CampaignBudgetRecommendation;
+  actions: AiCellActions;
+  t: Translator;
+}) {
+  const perf = campaignRecommendation.performance;
+  const campaignId = batch.campaignId;
+  const currentCampaignBudget = batch.dailyBudget ?? perf.dailyBudget;
+  const canApply = campaignRecommendation.action !== "too_early" && currentCampaignBudget !== null && campaignId !== null;
+  return (
+    <div className="space-y-2.5 rounded-lg border border-primary/25 bg-primary/[0.04] p-3">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-primary">CBO</span>
+        <span className="text-xs font-semibold text-foreground">{t("aiCboCampaignTitle")}</span>
+        <span
+          className={cn(
+            "ml-auto inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold",
+            aiPillClassName(campaignRecommendation.action)
+          )}
+        >
+          <AiActionIcon action={campaignRecommendation.action} className="h-3 w-3 shrink-0" />
+          <span className="truncate">{campaignRecommendation.headline}</span>
+        </span>
+      </div>
+      {perf.campaignName ? <p className="truncate text-[11px] text-muted-foreground" title={perf.campaignName}>{perf.campaignName}</p> : null}
+      <div className="grid grid-cols-4 gap-1.5">
+        <CampaignKpi label="Spend" value={formatCurrency(perf.spend)} />
+        <CampaignKpi label={t("performanceSummaryPurchases")} value={formatNumber(perf.purchases)} />
+        <CampaignKpi label="CAC" value={perf.cac !== null ? formatCurrency(perf.cac, 2) : EMPTY} />
+        <CampaignKpi label="ROAS" value={formatDecimal(perf.roas)} />
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        {t("aiCboCampaignMeta", { adsets: formatNumber(perf.activeAdSetCount), days: formatNumber(perf.runningDays) })}
+      </p>
+      <p className="text-xs leading-relaxed text-foreground/90">{campaignRecommendation.reason}</p>
+      {canApply ? (
+        <div className="space-y-2 border-t border-primary/15 pt-2">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="font-medium text-foreground">{t("dailyBudgetColumn")}</span>
+            <span className="tabular-nums text-muted-foreground">{t("aiCurrentBudget", { amount: formatBudgetAmount(currentCampaignBudget) })}</span>
+          </div>
+          <p className="flex items-start gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-snug text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{t("aiCboAppliesToAllAdsets", { count: formatNumber(perf.activeAdSetCount) })}</span>
+          </p>
+          <BudgetApplyControl
+            currentBudget={currentCampaignBudget}
+            suggestedBudget={computeSuggestedDailyBudget(currentCampaignBudget, campaignRecommendation.budgetDeltaPct)}
+            acceptLabel={t("aiAcceptCampaignBudget")}
+            appliedMessage={(amount) => t("aiCampaignBudgetApplied", { amount })}
+            onApply={(dailyBudget, confirmLargeChange) =>
+              postBatchMetaAction(actions.clientId, { action: "update_campaign_budget", campaignId, dailyBudget, confirmLargeChange })
+            }
+            onApplied={(dailyBudget) => actions.onCampaignBudgetUpdated(campaignId, dailyBudget)}
+            t={t}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function PauseAdSetControl({ batch, actions, t }: { batch: BatchPerformanceItem; actions: AiCellActions; t: Translator }) {
+  const [confirming, setConfirming] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handlePause() {
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+    const outcome = await postBatchMetaAction(actions.clientId, { action: "pause_adset", adsetId: batch.adsetId });
+    setSaving(false);
+    if (!outcome.ok) {
+      setError(batchMetaActionErrorMessage(outcome.errorCode, outcome.details, t));
+      return;
+    }
+    setConfirming(false);
+    actions.onAdSetPaused(batch.adsetId);
+    toast.success(t("aiAdsetPaused"));
+  }
+
+  return (
+    <div className="space-y-2 rounded-lg border border-rose-500/30 bg-rose-500/[0.06] p-3">
+      {confirming ? (
+        <>
+          <p className="flex items-start gap-1.5 text-[11px] font-medium leading-snug text-rose-800 dark:text-rose-200">
+            <AlertTriangle className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{t("aiPauseAdsetConfirm")}</span>
+          </p>
+          <div className="flex gap-2">
+            <Button type="button" size="sm" variant="destructive" className="h-8 flex-1 gap-1.5 text-xs" disabled={saving} onClick={handlePause}>
+              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <PauseCircle className="h-3.5 w-3.5" aria-hidden="true" />}
+              {saving ? t("aiApplying") : t("aiPauseAdsetConfirmButton")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 text-xs"
+              disabled={saving}
+              onClick={() => {
+                setConfirming(false);
+                setError(null);
+              }}
+            >
+              {t("aiCancel")}
+            </Button>
+          </div>
+        </>
+      ) : (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-8 w-full gap-1.5 border-rose-500/50 text-xs text-rose-700 hover:bg-rose-500/10 hover:text-rose-800 dark:text-rose-300 dark:hover:text-rose-200"
+          onClick={() => setConfirming(true)}
+        >
+          <PauseCircle className="h-3.5 w-3.5" aria-hidden="true" />
+          {t("aiPauseAdset")}
+        </Button>
+      )}
+      <ActionError message={error} />
+    </div>
+  );
+}
+
 function AiRecommendationCell({
   recommendation,
   batch,
+  actions,
   t
 }: {
   recommendation: BatchAiRecommendation | undefined;
   batch: BatchPerformanceItem;
+  actions: AiCellActions;
   t: Translator;
 }) {
   if (!recommendation) return <span className="text-muted-foreground">{EMPTY}</span>;
+  const adSetBudget = batch.dailyBudgetSource === "adset" ? batch.dailyBudget : null;
+  const showAdSetBudget = adSetBudget !== null && recommendation.action !== "too_early";
+  const campaignRecommendation = batch.dailyBudgetSource === "campaign" ? recommendation.campaignRecommendation ?? null : null;
+  const showPause = recommendation.action === "pause" && isActiveBatchAdSet(batch);
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -119,32 +465,60 @@ function AiRecommendationCell({
           <span className="truncate">{recommendation.headline}</span>
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 max-w-[calc(100vw-2rem)] space-y-2.5 border-herb-border bg-popover p-3.5 text-popover-foreground">
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex items-center gap-1.5 font-semibold text-foreground">
-            <AiActionIcon action={recommendation.action} className="h-4 w-4 shrink-0" />
-            <span>{recommendation.headline}</span>
+      <PopoverContent
+        align="start"
+        className="max-h-[min(80vh,640px)] w-96 max-w-[calc(100vw-2rem)] space-y-3 overflow-y-auto border-herb-border bg-popover p-3.5 text-popover-foreground"
+      >
+        <div className="space-y-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold text-foreground">
+              <AiActionIcon action={recommendation.action} className="h-4 w-4 shrink-0" />
+              <span>{recommendation.headline}</span>
+            </div>
+            <Badge variant="outline" className="shrink-0 text-[10px]">
+              {t("aiConfidenceLabel", { level: aiConfidenceLabel(recommendation.confidence, t) })}
+            </Badge>
           </div>
-          <Badge variant="outline" className="shrink-0 text-[10px]">
-            {t("aiConfidenceLabel", { level: aiConfidenceLabel(recommendation.confidence, t) })}
-          </Badge>
+          <p className="text-xs leading-relaxed text-foreground/90">{recommendation.reason}</p>
+          {recommendation.signals.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {recommendation.signals.map((signal) => (
+                <Badge key={signal} variant="secondary" className="px-2 py-0.5 text-[10px] font-medium">
+                  {signal}
+                </Badge>
+              ))}
+            </div>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-2 text-[11px] text-muted-foreground">
+            {recommendation.runningDays !== null ? (
+              <span>{t("aiRunningDays", { days: formatNumber(recommendation.runningDays) })}</span>
+            ) : null}
+            {batch.dailyBudgetSource === "campaign" ? <span>{t("aiCboNote")}</span> : null}
+          </div>
         </div>
-        <p className="text-xs leading-relaxed text-foreground/90">{recommendation.reason}</p>
-        {recommendation.signals.length > 0 ? (
-          <div className="flex flex-wrap gap-1.5">
-            {recommendation.signals.map((signal) => (
-              <Badge key={signal} variant="secondary" className="px-2 py-0.5 text-[10px] font-medium">
-                {signal}
-              </Badge>
-            ))}
+        {showAdSetBudget ? (
+          <div className="space-y-2.5 rounded-lg border border-border bg-secondary/30 p-3">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-foreground">{t("aiApplyAdsetBudgetTitle")}</span>
+              <span className="shrink-0 tabular-nums text-muted-foreground">{t("aiCurrentBudget", { amount: formatBudgetAmount(adSetBudget) })}</span>
+            </div>
+            <BudgetApplyControl
+              currentBudget={adSetBudget}
+              suggestedBudget={computeSuggestedDailyBudget(adSetBudget, recommendation.budgetDeltaPct)}
+              acceptLabel={t("aiAcceptBudget")}
+              appliedMessage={(amount) => t("aiBudgetApplied", { amount })}
+              onApply={(dailyBudget, confirmLargeChange) =>
+                postBatchMetaAction(actions.clientId, { action: "update_adset_budget", adsetId: batch.adsetId, dailyBudget, confirmLargeChange })
+              }
+              onApplied={(dailyBudget) => actions.onAdSetBudgetUpdated(batch.adsetId, dailyBudget)}
+              t={t}
+            />
           </div>
         ) : null}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-2 text-[11px] text-muted-foreground">
-          {recommendation.runningDays !== null ? (
-            <span>{t("aiRunningDays", { days: formatNumber(recommendation.runningDays) })}</span>
-          ) : null}
-          {batch.dailyBudgetSource === "campaign" ? <span>{t("aiCboNote")}</span> : null}
-        </div>
+        {campaignRecommendation ? (
+          <CampaignBudgetSection batch={batch} campaignRecommendation={campaignRecommendation} actions={actions} t={t} />
+        ) : null}
+        {showPause ? <PauseAdSetControl batch={batch} actions={actions} t={t} /> : null}
       </PopoverContent>
     </Popover>
   );
@@ -291,8 +665,9 @@ function buildColumns(
   t: Translator,
   tCreatives: Translator,
   clientId: string,
-  dateRange?: InsightDateRange,
-  aiRecommendations?: Record<string, BatchAiRecommendation> | null
+  dateRange: InsightDateRange | undefined,
+  aiRecommendations: Record<string, BatchAiRecommendation> | null,
+  aiActions: AiCellActions
 ): ColumnDef<BatchPerformanceItem>[] {
   const detailHref = (batch: BatchPerformanceItem) => buildBatchPerformanceDetailHref(clientId, batch.adsetId, dateRange);
   const numberCell = (value: string, className = "text-foreground") => <span className={cn("whitespace-nowrap tabular-nums", className)}>{value}</span>;
@@ -309,6 +684,7 @@ function buildColumns(
             <AiRecommendationCell
               recommendation={aiRecommendations[row.original.adsetId]}
               batch={row.original}
+              actions={aiActions}
               t={t}
             />
           ),
@@ -561,6 +937,35 @@ function buildColumns(
   ];
 }
 
+type BatchLocalOverrides = {
+  scopeKey: string;
+  adSetBudgetOverrides: Record<string, number>;
+  campaignBudgetOverrides: Record<string, number>;
+  pausedAdSetIds: Record<string, boolean>;
+};
+
+function emptyLocalOverrides(scopeKey: string): BatchLocalOverrides {
+  return { scopeKey, adSetBudgetOverrides: {}, campaignBudgetOverrides: {}, pausedAdSetIds: {} };
+}
+
+function applyLocalOverrides(batches: BatchPerformanceItem[], overrides: BatchLocalOverrides | null): BatchPerformanceItem[] {
+  if (!overrides) return batches;
+  const { adSetBudgetOverrides, campaignBudgetOverrides, pausedAdSetIds } = overrides;
+  return batches.map((batch) => {
+    const adSetBudget = adSetBudgetOverrides[batch.adsetId];
+    const campaignBudget =
+      batch.dailyBudgetSource === "campaign" && batch.campaignId ? campaignBudgetOverrides[batch.campaignId] : undefined;
+    const nextBudget = adSetBudget !== undefined ? adSetBudget : campaignBudget;
+    const paused = pausedAdSetIds[batch.adsetId] === true;
+    if (nextBudget === undefined && !paused) return batch;
+    return {
+      ...batch,
+      ...(nextBudget !== undefined ? { dailyBudget: nextBudget } : {}),
+      ...(paused ? { status: "found" as const, metaStatus: "PAUSED", effectiveStatus: "PAUSED" } : {})
+    };
+  });
+}
+
 type BatchPerformanceTableProps = {
   clientId: string;
   batches: BatchPerformanceItem[];
@@ -592,6 +997,40 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
     error: string | null;
   }>({ scopeKey: analysisScopeKey, result: null, actionFilter: "ALL", loading: false, error: null });
   const aiAbortRef = useRef<AbortController | null>(null);
+  const [localOverrides, setLocalOverrides] = useState<BatchLocalOverrides>(() => emptyLocalOverrides(clientId));
+  const activeOverrides = localOverrides.scopeKey === clientId ? localOverrides : null;
+  const effectiveBatches = useMemo(() => applyLocalOverrides(batches, activeOverrides), [activeOverrides, batches]);
+
+  const handleAdSetBudgetUpdated = useCallback((adsetId: string, dailyBudget: number) => {
+    setLocalOverrides((prev) => {
+      const base = prev.scopeKey === clientId ? prev : emptyLocalOverrides(clientId);
+      return { ...base, adSetBudgetOverrides: { ...base.adSetBudgetOverrides, [adsetId]: dailyBudget } };
+    });
+  }, [clientId]);
+
+  const handleCampaignBudgetUpdated = useCallback((campaignId: string, dailyBudget: number) => {
+    setLocalOverrides((prev) => {
+      const base = prev.scopeKey === clientId ? prev : emptyLocalOverrides(clientId);
+      return { ...base, campaignBudgetOverrides: { ...base.campaignBudgetOverrides, [campaignId]: dailyBudget } };
+    });
+  }, [clientId]);
+
+  const handleAdSetPaused = useCallback((adsetId: string) => {
+    setLocalOverrides((prev) => {
+      const base = prev.scopeKey === clientId ? prev : emptyLocalOverrides(clientId);
+      return { ...base, pausedAdSetIds: { ...base.pausedAdSetIds, [adsetId]: true } };
+    });
+  }, [clientId]);
+
+  const aiActions = useMemo<AiCellActions>(
+    () => ({
+      clientId,
+      onAdSetBudgetUpdated: handleAdSetBudgetUpdated,
+      onCampaignBudgetUpdated: handleCampaignBudgetUpdated,
+      onAdSetPaused: handleAdSetPaused
+    }),
+    [clientId, handleAdSetBudgetUpdated, handleAdSetPaused, handleCampaignBudgetUpdated]
+  );
 
   useEffect(() => {
     return () => {
@@ -701,33 +1140,33 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
   const minRoasValue = numericInput(minRoas);
   const minCtrValue = numericInput(minCtr);
 
-  const statusCounts = useMemo(() => batches.reduce<Record<BatchPerformanceStatus, number>>((counts, batch) => {
+  const statusCounts = useMemo(() => effectiveBatches.reduce<Record<BatchPerformanceStatus, number>>((counts, batch) => {
     counts[batch.status] += 1;
     return counts;
-  }, { live: 0, scheduled: 0, found: 0 }), [batches]);
+  }, { live: 0, scheduled: 0, found: 0 }), [effectiveBatches]);
 
-  const activeCount = useMemo(() => batches.filter(isActiveBatchAdSet).length, [batches]);
+  const activeCount = useMemo(() => effectiveBatches.filter(isActiveBatchAdSet).length, [effectiveBatches]);
 
   const campaignOptions = useMemo(() => {
     const map = new Map<string, number>();
-    for (const batch of batches) {
+    for (const batch of effectiveBatches) {
       if (batch.campaignName) map.set(batch.campaignName, (map.get(batch.campaignName) ?? 0) + 1);
     }
     return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0], locale));
-  }, [batches, locale]);
+  }, [effectiveBatches, locale]);
 
   const folderOptions = useMemo(() => {
     const map = new Map<string, { label: string; count: number }>();
-    for (const batch of batches) {
+    for (const batch of effectiveBatches) {
       const key = batch.sourceFolderId ?? NO_FOLDER;
       const entry = map.get(key) ?? { label: batch.sourceFolderLabel ?? t("driveFolderFallback"), count: 0 };
       entry.count += 1;
       map.set(key, entry);
     }
     return [...map.entries()].sort((a, b) => a[1].label.localeCompare(b[1].label, locale));
-  }, [batches, locale, t]);
+  }, [effectiveBatches, locale, t]);
 
-  const filteredRows = useMemo(() => batches
+  const filteredRows = useMemo(() => effectiveBatches
     .filter((batch) => status === "ALL" || batch.status === status)
     .filter((batch) => !onlyActive || isActiveBatchAdSet(batch))
     .filter((batch) => aiActionFilter === "ALL" || aiRecommendations?.[batch.adsetId]?.action === aiActionFilter)
@@ -746,11 +1185,11 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
       return queryTokens.every((token) => haystack.includes(token));
     })
     .sort((left, right) => sortValue(right, sort) - sortValue(left, sort) || left.batchName.localeCompare(right.batchName, locale) || (left.versionNumber ?? 0) - (right.versionNumber ?? 0)),
-  [aiActionFilter, aiRecommendations, batches, campaign, folder, locale, minCtrValue, minRoasValue, minSpendValue, onlyActive, onlyWithSpend, queryTokens, sort, status]);
+  [aiActionFilter, aiRecommendations, effectiveBatches, campaign, folder, locale, minCtrValue, minRoasValue, minSpendValue, onlyActive, onlyWithSpend, queryTokens, sort, status]);
 
   const columns = useMemo(
-    () => buildColumns(t, tCreatives, clientId, dateRange, aiRecommendations),
-    [aiRecommendations, clientId, dateRange, t, tCreatives]
+    () => buildColumns(t, tCreatives, clientId, dateRange, aiRecommendations, aiActions),
+    [aiActions, aiRecommendations, clientId, dateRange, t, tCreatives]
   );
   const getRowClassName = useCallback(
     (batch: BatchPerformanceItem) => (aiRecommendations ? aiRowClassName(aiRecommendations[batch.adsetId]?.action) : undefined),
@@ -855,7 +1294,7 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
           initialColumnVisibility={DEFAULT_COLUMN_VISIBILITY}
           getRowClassName={getRowClassName}
           minWidthClassName="min-w-[1060px]"
-          emptyLabel={batches.length === 0 ? t("emptyNoBatches") : t("emptyFiltered")}
+          emptyLabel={effectiveBatches.length === 0 ? t("emptyNoBatches") : t("emptyFiltered")}
           toolbarLeft={
             <Input
               value={query}
@@ -868,7 +1307,7 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
           toolbarActions={
             <>
               <span className="text-xs text-muted-foreground">
-                {tCommon("countOfTotal", { filtered: formatNumber(filteredRows.length), total: formatNumber(batches.length) })}
+                {tCommon("countOfTotal", { filtered: formatNumber(filteredRows.length), total: formatNumber(effectiveBatches.length) })}
               </span>
               <Button
                 type="button"
@@ -883,7 +1322,7 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
                 {aiLoading ? t("aiAnalyzing") : t("aiAnalyze")}
               </Button>
               <FilterDropdown label={tCommon("status")} activeLabel={statusLabel}>
-                <FilterChip active={status === "ALL"} onClick={() => selectStatus("ALL")}>{tCommon("allWithCount", { count: formatNumber(batches.length) })}</FilterChip>
+                <FilterChip active={status === "ALL"} onClick={() => selectStatus("ALL")}>{tCommon("allWithCount", { count: formatNumber(effectiveBatches.length) })}</FilterChip>
                 {STATUSES.map((value) => (
                   <FilterChip key={value} active={status === value} onClick={() => selectStatus(value)}>
                     {batchStatusLabel(value, t)} ({formatNumber(statusCounts[value])})
