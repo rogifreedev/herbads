@@ -37,7 +37,7 @@ const SORT_LABELS: Record<SortKey, string> = {
   score: "Score",
   clicks: "Klicks",
   roas: "ROAS",
-  cpa: "CPA",
+  cpa: "CAC",
   ctr: "CTR",
   purchases: "Purchases",
   hookRate: "Hook Rate",
@@ -48,7 +48,6 @@ const SORT_KEYS = Object.keys(SORT_LABELS) as SortKey[];
 const DEFAULT_COLUMN_VISIBILITY: VisibilityState = {
   ads: false,
   firstActiveDate: false,
-  cpa: false,
   cpc: false,
   reach: false,
   impressions: false,
@@ -253,6 +252,13 @@ function buildColumns(t: Translator, tCreatives: Translator, clientId: string, d
       meta: { label: t("performanceSummaryPurchases") }
     },
     {
+      id: "cpa",
+      accessorFn: (batch) => batch.metrics.costPerPurchase ?? Number.POSITIVE_INFINITY,
+      header: ({ column }) => <DataTableColumnHeader column={column} title="CAC" />,
+      cell: ({ row }) => numberCell(formatNullableCurrency(row.original.metrics.costPerPurchase)),
+      meta: { label: "CAC" }
+    },
+    {
       id: "roas",
       accessorFn: (batch) => batch.metrics.roas ?? -1,
       header: ({ column }) => <DataTableColumnHeader column={column} title="ROAS" />,
@@ -319,13 +325,6 @@ function buildColumns(t: Translator, tCreatives: Translator, clientId: string, d
       header: ({ column }) => <DataTableColumnHeader column={column} title={tCreatives("firstActive")} />,
       cell: ({ row }) => numberCell(row.original.firstActiveDate ? formatDate(row.original.firstActiveDate) : EMPTY),
       meta: { label: tCreatives("firstActive") }
-    },
-    {
-      id: "cpa",
-      accessorFn: (batch) => batch.metrics.costPerPurchase ?? Number.POSITIVE_INFINITY,
-      header: ({ column }) => <DataTableColumnHeader column={column} title="CPA" />,
-      cell: ({ row }) => numberCell(formatNullableCurrency(row.original.metrics.costPerPurchase)),
-      meta: { label: "CPA" }
     },
     {
       id: "cpc",
