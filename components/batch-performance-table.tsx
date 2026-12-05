@@ -25,7 +25,7 @@ import type { InsightDateRange } from "@/lib/date-filters";
 import type { Translator } from "@/lib/i18n-types";
 import { cn } from "@/lib/utils";
 
-type SortKey = "spend" | "score" | "clicks" | "roas" | "cpa" | "ctr" | "purchases" | "hookRate" | "outboundCvr";
+type SortKey = "spend" | "dailyBudget" | "score" | "clicks" | "roas" | "cpa" | "ctr" | "purchases" | "hookRate" | "outboundCvr";
 type StatusFilter = "ALL" | BatchPerformanceStatus;
 
 const EMPTY = "–";
@@ -33,6 +33,7 @@ const NO_FOLDER = "__none__";
 const STATUSES: BatchPerformanceStatus[] = ["live", "scheduled", "found"];
 const SORT_LABELS: Record<SortKey, string> = {
   spend: "Spend",
+  dailyBudget: "Daily Budget",
   score: "Score",
   clicks: "Klicks",
   roas: "ROAS",
@@ -81,6 +82,7 @@ function statusVariant(status: BatchPerformanceStatus) {
 }
 
 function sortValue(batch: BatchPerformanceItem, sort: SortKey) {
+  if (sort === "dailyBudget") return batch.dailyBudget ?? -1;
   if (sort === "score") return batch.performanceScore.score;
   if (sort === "clicks") return batch.metrics.clicks;
   if (sort === "roas") return batch.metrics.roas ?? -1;
@@ -270,6 +272,26 @@ function buildColumns(t: Translator, tCreatives: Translator, clientId: string, d
       header: ({ column }) => <DataTableColumnHeader column={column} title={t("frequencyColumn")} />,
       cell: ({ row }) => numberCell(row.original.metrics.frequency === null ? EMPTY : formatDecimal(row.original.metrics.frequency)),
       meta: { label: t("frequencyColumn") }
+    },
+    {
+      id: "dailyBudget",
+      accessorFn: (batch) => batch.dailyBudget ?? -1,
+      header: ({ column }) => <DataTableColumnHeader column={column} title={t("dailyBudgetColumn")} />,
+      cell: ({ row }) => {
+        const { dailyBudget, dailyBudgetSource } = row.original;
+        if (dailyBudget === null) return <span className="text-muted-foreground">{EMPTY}</span>;
+        return (
+          <div className="whitespace-nowrap">
+            <span className="tabular-nums text-foreground">
+              {formatCurrency(dailyBudget, Number.isInteger(dailyBudget) ? 0 : 2)}
+            </span>
+            {dailyBudgetSource === "campaign" ? (
+              <span className="ml-1 rounded bg-secondary px-1 py-0.5 text-[10px] font-medium text-muted-foreground">CBO</span>
+            ) : null}
+          </div>
+        );
+      },
+      meta: { label: t("dailyBudgetColumn") }
     },
     {
       id: "landingpage",

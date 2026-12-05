@@ -521,6 +521,7 @@
     "campaignColumn": "Campagna",
     "clicksColumn": "Clic",
     "frequencyColumn": "Frequenza",
+    "dailyBudgetColumn": "Budget giornaliero",
     "landingpageColumn": "Landing page",
     "moreLandingPages": "+{count} altre",
     "viewAds": "Vedi annunci",

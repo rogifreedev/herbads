@@ -7,6 +7,7 @@ import {
   expandBatchOverviewVersions,
   formatLandingPageShort,
   isActiveBatchAdSet,
+  parseMetaDailyBudget,
   summarizeBatchPerformanceTotals,
   type BatchAdPerformanceRow,
   type BatchPerformanceItem
@@ -305,6 +306,8 @@ function batch(overrides: Partial<BatchPerformanceItem>, metricOverrides: Partia
     effectiveStatus: null,
     adsManagerHref: null,
     startTime: null,
+    dailyBudget: null,
+    dailyBudgetSource: null,
     landingPages: [],
     adCount: 2,
     activeAdCount: 1,
@@ -383,5 +386,24 @@ describe("hrefs and formatting", () => {
     expect(isActiveBatchAdSet({ status: "found", metaStatus: "PAUSED", effectiveStatus: "PAUSED" })).toBe(false);
     expect(isActiveBatchAdSet({ status: "live", metaStatus: null, effectiveStatus: null })).toBe(true);
     expect(isActiveBatchAdSet({ status: "found", metaStatus: null, effectiveStatus: null })).toBe(false);
+  });
+
+  it("parses adset and campaign daily budgets with currency minor units", () => {
+    expect(parseMetaDailyBudget({ daily_budget: "3000" }, { daily_budget: "10000" }, "EUR")).toEqual({
+      dailyBudget: 30,
+      dailyBudgetSource: "adset"
+    });
+    expect(parseMetaDailyBudget({ daily_budget: "0" }, { daily_budget: "1250" }, "EUR")).toEqual({
+      dailyBudget: 12.5,
+      dailyBudgetSource: "campaign"
+    });
+    expect(parseMetaDailyBudget({ daily_budget: "5000" }, null, "JPY")).toEqual({
+      dailyBudget: 5000,
+      dailyBudgetSource: "adset"
+    });
+    expect(parseMetaDailyBudget(null, null, "EUR")).toEqual({
+      dailyBudget: null,
+      dailyBudgetSource: null
+    });
   });
 });

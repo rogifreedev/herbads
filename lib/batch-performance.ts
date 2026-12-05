@@ -8,6 +8,7 @@ import { getBatchOverview } from "@/lib/batches";
 import {
   computeAdSharesAndWinner,
   expandBatchOverviewVersions,
+  parseMetaDailyBudget,
   type BatchAdPerformanceRow,
   type BatchAdSetPerformanceDetail,
   type BatchPerformanceItem,
@@ -68,6 +69,7 @@ type AdAggregateRow = AggregatedInsightRow & { ad_id: string };
 
 type MetaAdSetRow = {
   id: string;
+  ad_account_id?: string | null;
   campaign_id: string | null;
   meta_adset_id: string;
   name: string | null;
@@ -75,6 +77,7 @@ type MetaAdSetRow = {
   billing_event?: string | null;
   status: string | null;
   effective_status: string | null;
+  raw?: Record<string, unknown> | null;
   created_at?: string;
   updated_at?: string;
 };
@@ -85,6 +88,7 @@ type CampaignRow = {
   name: string | null;
   status?: string | null;
   effective_status?: string | null;
+  raw?: Record<string, unknown> | null;
 };
 
 type AdRow = {
@@ -291,7 +295,7 @@ async function fetchAdSetsByIds(clientId: string, ids: string[]) {
   return fetchInChunks(ids, async (chunkIds) => {
     const { data, error } = await supabase
       .from("meta_ad_sets")
-      .select("id,campaign_id,meta_adset_id,name,status,effective_status")
+      .select("id,ad_account_id,campaign_id,meta_adset_id,name,status,effective_status,raw")
       .eq("client_id", clientId)
       .in("id", chunkIds);
     if (error) throw new Error(error.message);
@@ -304,12 +308,22 @@ async function fetchCampaignsByIds(clientId: string, ids: string[]) {
   return fetchInChunks(ids, async (chunkIds) => {
     const { data, error } = await supabase
       .from("meta_campaigns")
-      .select("id,meta_campaign_id,name")
+      .select("id,meta_campaign_id,name,raw")
       .eq("client_id", clientId)
       .in("id", chunkIds);
     if (error) throw new Error(error.message);
     return (data ?? []) as CampaignRow[];
   });
+}
+
+async function fetchAccountCurrencies(clientId: string) {
+  const supabase = createSupabaseServiceRoleClient();
+  const { data, error } = await supabase
+    .from("meta_ad_accounts")
+    .select("id,currency")
+    .eq("client_id", clientId);
+  if (error) throw new Error(error.message);
+  return new Map(((data ?? []) as Array<{ id: string; currency: string | null }>).map((row) => [row.id, row.currency]));
 }
 
 async function fetchAdsByAdSetIds(clientId: string, adsetIds: string[]) {
@@ -361,9 +375,10 @@ export async function listFoundBatchPerformance(clientId: string, dateRange?: In
       fetchAdsByAdSetIds(clientId, adsetIds)
     ]);
 
-    const [campaigns, creatives] = await Promise.all([
+    const [campaigns, creatives, accountCurrencyById] = await Promise.all([
       fetchCampaignsByIds(clientId, unique(adSets.map((row) => row.campaign_id))),
-      fetchCreativeLandingUrls(clientId, unique(ads.map((row) => row.creative_id)))
+      fetchCreativeLandingUrls(clientId, unique(ads.map((row) => row.creative_id))),
+      fetchAccountCurrencies(clientId)
     ]);
 
     const aggregateByAdSet = new Map(aggregates.map((row) => [row.adset_id, row]));
@@ -378,6 +393,7 @@ export async function listFoundBatchPerformance(clientId: string, dateRange?: In
         adSet: adSetById.get(candidate.adsetId) ?? null,
         campaignById,
         creativeById,
+        accountCurrencyById,
         ads: adsByAdSet.get(candidate.adsetId) ?? []
       }))
       .sort(
@@ -400,11 +416,14 @@ function buildBatchItem(
     adSet: MetaAdSetRow | null;
     campaignById: Map<string, CampaignRow>;
     creativeById: Map<string, CreativeRow>;
+    accountCurrencyById: Map<string, string | null>;
     ads: AdRow[];
   }
 ): BatchPerformanceItem {
   const { aggregate, adSet, ads } = context;
   const campaign = adSet?.campaign_id ? context.campaignById.get(adSet.campaign_id) ?? null : null;
+  const currency = adSet?.ad_account_id ? context.accountCurrencyById.get(adSet.ad_account_id) ?? null : null;
+  const { dailyBudget, dailyBudgetSource } = parseMetaDailyBudget(adSet?.raw, campaign?.raw, currency);
   const metrics = metricsFromAggregate(aggregate);
   const creativeIds = unique(ads.map((ad) => ad.creative_id));
 
@@ -416,6 +435,8 @@ function buildBatchItem(
     adsetName: candidate.adsetName || adSet?.name || adSet?.meta_adset_id || candidate.adsetId,
     metaStatus: adSet?.status ?? candidate.metaStatus,
     effectiveStatus: adSet?.effective_status ?? candidate.effectiveStatus,
+    dailyBudget,
+    dailyBudgetSource,
     landingPages: landingPagesOf(creativeIds.map((id) => context.creativeById.get(id))),
     adCount: Math.max(ads.length, toNumber(aggregate?.insight_ad_count)),
     activeAdCount: ads.filter(isAdActive).length,

@@ -31,6 +31,8 @@ export type BatchPerformanceItem = {
   effectiveStatus: string | null;
   adsManagerHref: string | null;
   startTime: string | null;
+  dailyBudget: number | null;
+  dailyBudgetSource: "adset" | "campaign" | null;
   landingPages: string[];
   adCount: number;
   activeAdCount: number;
@@ -287,6 +289,36 @@ export function buildBatchPerformanceDetailHref(clientId: string, adsetId: strin
 
 export function buildBatchPerformanceListHref(clientId: string, dateRange?: InsightDateRange): string {
   return `/clients/${clientId}/batches/performance${buildDateRangeQueryString(dateRange)}`;
+}
+
+function currencyDigits(currency: string | null | undefined) {
+  const code = (currency ?? "").trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(code)) return 2;
+  try {
+    return new Intl.NumberFormat("en", { style: "currency", currency: code }).resolvedOptions().maximumFractionDigits ?? 2;
+  } catch {
+    return 2;
+  }
+}
+
+function parseRawBudget(raw: Record<string, unknown> | null | undefined, divisor: number): number | null {
+  if (!raw) return null;
+  const minor = Number(raw.daily_budget ?? 0);
+  if (!Number.isFinite(minor) || minor <= 0) return null;
+  return minor / divisor;
+}
+
+export function parseMetaDailyBudget(
+  adSetRaw: Record<string, unknown> | null | undefined,
+  campaignRaw: Record<string, unknown> | null | undefined,
+  currency?: string | null
+): { dailyBudget: number | null; dailyBudgetSource: "adset" | "campaign" | null } {
+  const divisor = 10 ** currencyDigits(currency);
+  const adSetBudget = parseRawBudget(adSetRaw, divisor);
+  if (adSetBudget !== null) return { dailyBudget: adSetBudget, dailyBudgetSource: "adset" };
+  const campaignBudget = parseRawBudget(campaignRaw, divisor);
+  if (campaignBudget !== null) return { dailyBudget: campaignBudget, dailyBudgetSource: "campaign" };
+  return { dailyBudget: null, dailyBudgetSource: null };
 }
 
 export function isActiveBatchAdSet(
