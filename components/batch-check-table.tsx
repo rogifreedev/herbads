@@ -124,11 +124,10 @@ const BatchResults = memo(function BatchResults({
   const variants = { live: "success", scheduled: "secondary", found: "warning", missing: "destructive" } as const;
 
   return (
-    <Table className="min-w-[1180px]" aria-label="Batch Check">
+    <Table className="min-w-[1040px]" aria-label="Batch Check">
       <TableHeader className="bg-white/[0.03]">
         <TableRow className="hover:bg-transparent">
           <TableHead className="w-16">{t("numberColumn")}</TableHead>
-          <TableHead>Root</TableHead>
           <TableHead>{t("folderColumn")}</TableHead>
           <TableHead>Status</TableHead>
           <TableHead>Meta Match</TableHead>
@@ -141,7 +140,7 @@ const BatchResults = memo(function BatchResults({
       <TableBody>
         {entries.length === 0 ? (
           <TableRow>
-            <TableCell colSpan={9} className="h-24 text-center text-muted-foreground">
+            <TableCell colSpan={8} className="h-24 text-center text-muted-foreground">
               {t("emptySearch")}
             </TableCell>
           </TableRow>
@@ -156,9 +155,6 @@ const BatchResults = memo(function BatchResults({
               <Fragment key={rowKey}>
               <TableRow className="align-top">
                 <TableCell className="w-16 whitespace-nowrap tabular-nums text-muted-foreground">{number}</TableCell>
-                <TableCell>
-                  <Badge variant="outline">{row.sourceFolderLabel ?? t("driveFolderFallback")}</Badge>
-                </TableCell>
                 <TableCell>
                   <p className="line-clamp-2 min-w-[260px] font-medium text-white">{row.name}</p>
                   {row.path !== row.name ? <p className="mt-1 line-clamp-1 text-xs text-white/45">{row.path}</p> : null}
@@ -233,7 +229,7 @@ const BatchResults = memo(function BatchResults({
                   ) : null}
                 </TableCell>
               </TableRow>
-              {open ? <TableRow className="hover:bg-transparent"><TableCell colSpan={9} className="bg-muted/30 p-0">
+              {open ? <TableRow className="hover:bg-transparent"><TableCell colSpan={8} className="bg-muted/30 p-0">
                 <div id={`versions-${rowKey}`} className="px-4 py-3">
                   <BatchVersions versions={versions} clientId={clientId} dateTime={scheduleDateTime} />
                 </div>

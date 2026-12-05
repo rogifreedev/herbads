@@ -190,7 +190,7 @@ async function main() {
       );
     assert.equal(await rows.count(), 6);
     assert.deepEqual(await rows.locator("td:first-child").allTextContents(), ["1", "2", "3", "4", "5", "6"]);
-    assert.deepEqual(await rows.locator("td:nth-child(3) p:first-child").allTextContents(), [
+    assert.deepEqual(await rows.locator("td:nth-child(2) p:first-child").allTextContents(), [
       names[3],
       names[2],
       names[1],
@@ -244,31 +244,31 @@ async function main() {
     assert.equal(statusRequests, 1, "Refresh once on mount without a refresh loop");
     await search.fill("101");
     await waitForCount(1);
-    assert.equal(await rows.locator("td:nth-child(4)").innerText(), "Gefunden, nicht aktiv");
+    assert.equal(await rows.locator("td:nth-child(3)").innerText(), "Gefunden, nicht aktiv");
     statusMode = "active";
     await page.clock.fastForward(60_001);
-    await rows.locator("td:nth-child(4)").getByText("Geschaltet", { exact: true }).waitFor();
+    await rows.locator("td:nth-child(3)").getByText("Geschaltet", { exact: true }).waitFor();
     assert.equal(await search.inputValue(), "101", "Status refresh must preserve the search");
     assert.equal(await rows.locator("td:first-child").innerText(), "5", "Row numbering must remain stable");
     const liveTotal = page.locator("section > div").filter({ has: page.getByText("Geschaltet", { exact: true }) }).locator("p").last();
     assert.equal(await liveTotal.innerText(), "2", "Summary totals refresh with row badges");
-    assert(await rows.locator("td:nth-child(4) .bg-emerald-50").count(), "Active badge uses the success color");
+    assert(await rows.locator("td:nth-child(3) .bg-emerald-50").count(), "Active badge uses the success color");
     await page.clock.runFor(200);
     await page.screenshot({ path: path.join(output, "status-active-desktop.png"), animations: "disabled" });
     statusMode = "failure";
     await page.clock.fastForward(60_001);
     await page.getByRole("status").filter({ hasText: "Meta-Status nicht vollst" }).waitFor();
-    assert.equal(await rows.locator("td:nth-child(4)").innerText(), "Geschaltet", "Failure must preserve the last known status");
+    assert.equal(await rows.locator("td:nth-child(3)").innerText(), "Geschaltet", "Failure must preserve the last known status");
     statusMode = "campaign-paused";
     await page.clock.fastForward(60_001);
-    await rows.locator("td:nth-child(4)").getByText("Gefunden, nicht aktiv", { exact: true }).waitFor();
+    await rows.locator("td:nth-child(3)").getByText("Gefunden, nicht aktiv", { exact: true }).waitFor();
     assert.equal(await liveTotal.innerText(), "1");
     assert.equal(await search.inputValue(), "101");
     statusMode = "active";
     const scheduledStart = new Date(Date.now() + 7 * 86400000).toISOString();
     adsets[1].raw = { start_time: scheduledStart };
     await page.clock.fastForward(60_001);
-    await rows.locator("td:nth-child(4)").getByText("Geplant", { exact: true }).waitFor();
+    await rows.locator("td:nth-child(3)").getByText("Geplant", { exact: true }).waitFor();
     assert.equal(await liveTotal.innerText(), "1", "Scheduled batches are not live");
     const scheduledTotal = page.locator("section > div").filter({ has: page.getByText("Geplant", { exact: true }) }).locator("p").last();
     assert.equal(await scheduledTotal.innerText(), "1");
@@ -278,7 +278,7 @@ async function main() {
       await page.evaluate((mode) => document.documentElement.classList.toggle("dark", mode === "dark"), theme);
       for (const width of [1440, 390]) {
         await page.setViewportSize({ width, height: 1000 });
-        await rows.locator("td:nth-child(4)").scrollIntoViewIfNeeded();
+        await rows.locator("td:nth-child(3)").scrollIntoViewIfNeeded();
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), `Scheduled overflow at ${width}`);
         await page.screenshot({ path: path.join(output, `scheduled-${theme}-${width}.png`), animations: "disabled" });
       }
@@ -319,7 +319,7 @@ async function main() {
     await page.reload({ waitUntil: "networkidle" });
     await search.fill("Neue Landingpage");
     await waitForCount(1);
-    assert.equal(await rows.locator("td:nth-child(4)").innerText(), "Geschaltet", "Paused new version cannot hide the live original");
+    assert.equal(await rows.locator("td:nth-child(3)").innerText(), "Geschaltet", "Paused new version cannot hide the live original");
     const newVariant = rows.getByRole("link", { name: "Neue Variante", exact: true });
     assert((await newVariant.getAttribute("href")).includes("sourceJobId=variant-2"));
     await page.getByRole("button", { name: "2 Versionen", exact: true }).click();
