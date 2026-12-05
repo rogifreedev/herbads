@@ -6,6 +6,7 @@ import {
   computeAdSharesAndWinner,
   expandBatchOverviewVersions,
   formatLandingPageShort,
+  isActiveBatchAdSet,
   summarizeBatchPerformanceTotals,
   type BatchAdPerformanceRow,
   type BatchPerformanceItem
@@ -374,5 +375,13 @@ describe("hrefs and formatting", () => {
     expect(formatLandingPageShort("https://www.example.com/products/tea/")).toBe("example.com/products/tea");
     expect(formatLandingPageShort("https://shop.example.com/?utm_source=meta")).toBe("shop.example.com");
     expect(formatLandingPageShort("  not a url  ")).toBe("not a url");
+  });
+
+  it("identifies active ad sets and excludes paused ones", () => {
+    expect(isActiveBatchAdSet({ status: "live", metaStatus: "ACTIVE", effectiveStatus: "ACTIVE" })).toBe(true);
+    expect(isActiveBatchAdSet({ status: "found", metaStatus: "ACTIVE", effectiveStatus: "CAMPAIGN_PAUSED" })).toBe(false);
+    expect(isActiveBatchAdSet({ status: "found", metaStatus: "PAUSED", effectiveStatus: "PAUSED" })).toBe(false);
+    expect(isActiveBatchAdSet({ status: "live", metaStatus: null, effectiveStatus: null })).toBe(true);
+    expect(isActiveBatchAdSet({ status: "found", metaStatus: null, effectiveStatus: null })).toBe(false);
   });
 });

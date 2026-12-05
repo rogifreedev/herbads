@@ -16,6 +16,7 @@ import { formatCurrency, formatDate, formatDecimal, formatNumber, formatPercent 
 import {
   buildBatchPerformanceDetailHref,
   formatLandingPageShort,
+  isActiveBatchAdSet,
   type BatchPerformanceItem,
   type BatchPerformanceStatus,
   type BatchPerformanceTotals
@@ -391,6 +392,7 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
   const locale = useLocale();
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<StatusFilter>("ALL");
+  const [onlyActive, setOnlyActive] = useState(true);
   const [campaign, setCampaign] = useState<string | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
   const [onlyWithSpend, setOnlyWithSpend] = useState(false);
@@ -408,6 +410,8 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
     counts[batch.status] += 1;
     return counts;
   }, { live: 0, scheduled: 0, found: 0 }), [batches]);
+
+  const activeCount = useMemo(() => batches.filter(isActiveBatchAdSet).length, [batches]);
 
   const campaignOptions = useMemo(() => {
     const map = new Map<string, number>();
@@ -430,6 +434,7 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
 
   const filteredRows = useMemo(() => batches
     .filter((batch) => status === "ALL" || batch.status === status)
+    .filter((batch) => !onlyActive || isActiveBatchAdSet(batch))
     .filter((batch) => campaign === null || batch.campaignName === campaign)
     .filter((batch) => folder === null || (batch.sourceFolderId ?? NO_FOLDER) === folder)
     .filter((batch) => !onlyWithSpend || batch.metrics.spend > 0)
@@ -445,17 +450,31 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
       return queryTokens.every((token) => haystack.includes(token));
     })
     .sort((left, right) => sortValue(right, sort) - sortValue(left, sort) || left.batchName.localeCompare(right.batchName, locale) || (left.versionNumber ?? 0) - (right.versionNumber ?? 0)),
-  [batches, campaign, folder, locale, minCtrValue, minRoasValue, minSpendValue, onlyWithSpend, queryTokens, sort, status]);
+  [batches, campaign, folder, locale, minCtrValue, minRoasValue, minSpendValue, onlyActive, onlyWithSpend, queryTokens, sort, status]);
 
   const columns = useMemo(() => buildColumns(t, tCreatives, clientId, dateRange), [clientId, dateRange, t, tCreatives]);
   const hasAdvancedFilters = Boolean(minSpend || minRoas || minCtr);
-  const hasFilters = Boolean(query) || status !== "ALL" || campaign !== null || folder !== null || onlyWithSpend || sort !== "spend" || hasAdvancedFilters;
+  const hasFilters = Boolean(query) || status !== "ALL" || !onlyActive || campaign !== null || folder !== null || onlyWithSpend || sort !== "spend" || hasAdvancedFilters;
   const statusLabel = status === "ALL" ? tCommon("all") : batchStatusLabel(status, t);
   const folderLabel = folder === null ? undefined : folderOptions.find(([id]) => id === folder)?.[1].label;
+
+  function selectStatus(nextStatus: StatusFilter) {
+    setStatus(nextStatus);
+    if (nextStatus === "found") setOnlyActive(false);
+  }
+
+  function toggleOnlyActive() {
+    setOnlyActive((current) => {
+      const next = !current;
+      if (next && status === "found") setStatus("ALL");
+      return next;
+    });
+  }
 
   function resetFilters() {
     setQuery("");
     setStatus("ALL");
+    setOnlyActive(true);
     setCampaign(null);
     setFolder(null);
     setOnlyWithSpend(false);
@@ -492,13 +511,23 @@ export function BatchPerformanceTable({ clientId, batches, dateRange, pageSize =
                 {tCommon("countOfTotal", { filtered: formatNumber(filteredRows.length), total: formatNumber(batches.length) })}
               </span>
               <FilterDropdown label={tCommon("status")} activeLabel={statusLabel}>
-                <FilterChip active={status === "ALL"} onClick={() => setStatus("ALL")}>{tCommon("allWithCount", { count: formatNumber(batches.length) })}</FilterChip>
+                <FilterChip active={status === "ALL"} onClick={() => selectStatus("ALL")}>{tCommon("allWithCount", { count: formatNumber(batches.length) })}</FilterChip>
                 {STATUSES.map((value) => (
-                  <FilterChip key={value} active={status === value} onClick={() => setStatus(value)}>
+                  <FilterChip key={value} active={status === value} onClick={() => selectStatus(value)}>
                     {batchStatusLabel(value, t)} ({formatNumber(statusCounts[value])})
                   </FilterChip>
                 ))}
               </FilterDropdown>
+              <Button
+                type="button"
+                size="sm"
+                variant={onlyActive ? "default" : "outline"}
+                aria-pressed={onlyActive}
+                className={onlyActive ? "" : "border-herb-border text-muted-foreground"}
+                onClick={toggleOnlyActive}
+              >
+                {t("onlyActive")} ({formatNumber(activeCount)})
+              </Button>
               {campaignOptions.length > 1 ? (
                 <FilterDropdown label={t("campaignFilter")} activeLabel={campaign ?? undefined} widthClassName="w-80">
                   <FilterChip active={campaign === null} onClick={() => setCampaign(null)}>{t("allCampaigns")}</FilterChip>

@@ -289,6 +289,14 @@ export function buildBatchPerformanceListHref(clientId: string, dateRange?: Insi
   return `/clients/${clientId}/batches/performance${buildDateRangeQueryString(dateRange)}`;
 }
 
+export function isActiveBatchAdSet(
+  batch: Pick<BatchPerformanceItem, "status" | "metaStatus" | "effectiveStatus">
+): boolean {
+  const effective = (batch.effectiveStatus ?? batch.metaStatus ?? "").trim().toUpperCase();
+  if (effective) return effective === "ACTIVE";
+  return batch.status === "live";
+}
+
 export function formatLandingPageShort(url: string): string {
   const trimmed = url.trim();
   try {
