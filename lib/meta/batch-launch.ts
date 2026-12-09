@@ -2,6 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { getRequiredEnv } from "@/lib/env";
 import type { BatchCampaign, BatchTemplate } from "@/lib/batch-launch-types";
+import { extractLeadFormIdFromCreative } from "@/lib/batch-launch-plan";
 
 export class MetaLaunchError extends Error {
   constructor(
@@ -116,26 +117,9 @@ export function getLiveBatchOptions(metaAccountId: string, fresh = false): Promi
   return entry.promise;
 }
 
-function leadFormId(value: unknown): string | null {
-  if (!value || typeof value !== "object") return null;
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const id = leadFormId(item);
-      if (id) return id;
-    }
-    return null;
-  }
-  const record = value as Record<string, unknown>;
-  if (typeof record.lead_gen_form_id === "string" && /^\d+$/.test(record.lead_gen_form_id))
-    return record.lead_gen_form_id;
-  for (const item of Object.values(record)) {
-    const id = leadFormId(item);
-    if (id) return id;
-  }
-  return null;
-}
-
-export async function getLiveBatchLeadFormId(templateId: string) {
+export async function getLiveBatchLeadFormIdOrNull(templateId: string): Promise<string | null> {
+  if (!/^\d+$/.test(templateId)) return null;
+  // Meta API failures still throw so callers can distinguish "no form" from "could not check".
   const ads = await metaLaunchList<Record<string, unknown>>(
     `${templateId}/ads?fields=id,status,effective_status,creative{object_story_spec,asset_feed_spec}&limit=100`
   );
@@ -146,10 +130,16 @@ export async function getLiveBatchLeadFormId(templateId: string) {
   );
   for (const ad of ads) {
     if (["DELETED", "ARCHIVED"].includes(String(ad.effective_status ?? ad.status))) continue;
-    const id = leadFormId(ad.creative);
+    const id = extractLeadFormIdFromCreative(ad.creative);
     if (id) return id;
   }
-  throw new Error("Im Referenz-Adset wurde kein Meta Instant Form gefunden.");
+  return null;
+}
+
+export async function getLiveBatchLeadFormId(templateId: string) {
+  const id = await getLiveBatchLeadFormIdOrNull(templateId);
+  if (!id) throw new Error("Im Referenz-Adset wurde kein Meta Instant Form gefunden.");
+  return id;
 }
 
 async function loadLiveBatchOptions(metaAccountId: string) {

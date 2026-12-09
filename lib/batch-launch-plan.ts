@@ -1,6 +1,7 @@
 import type {
   BatchAdGroup,
   BatchCampaign,
+  BatchDestinationMode,
   BatchLaunchCopy,
   BatchLaunchPreset,
   BatchMediaFile,
@@ -8,9 +9,46 @@ import type {
   BatchUploadedMedia
 } from "@/lib/batch-launch-types";
 import type { BatchTemplate } from "@/lib/batch-launch-types";
-import { MAX_COPY_VARIANTS, copyVariants, normalizeBatchCopy } from "@/lib/batch-launch-copy";
+import {
+  MAX_COPY_VARIANTS,
+  copyVariants,
+  extractLeadFormIdFromCreative,
+  normalizeBatchCopy
+} from "@/lib/batch-launch-copy";
 import { productExtensionCreativeFields } from "@/lib/batch-product-extension";
 import { aiDisclosureCreativeFields } from "@/lib/batch-ai-disclosure";
+
+export { extractLeadFormIdFromCreative };
+
+const META_ID = /^\d+$/;
+const LEAD_FORM_PLACEHOLDER_LINK = "https://fb.me/";
+
+export function isLeadCampaignObjective(objective: unknown): boolean {
+  return String(objective ?? "").trim().toUpperCase() === "OUTCOME_LEADS";
+}
+
+export function detectTemplateDestinationMode(template?: Record<string, unknown> | null): BatchDestinationMode {
+  if (String(template?.destination_type ?? "").trim().toUpperCase() === "ON_AD") return "ON_AD";
+  // Meta omits destination_type on many Instant Form adsets; LEAD_GENERATION only exists for on-ad lead forms.
+  if (String(template?.optimization_goal ?? "").trim().toUpperCase() === "LEAD_GENERATION") return "ON_AD";
+  return "WEBSITE";
+}
+
+export function findFallbackWebsiteConversion(
+  templates: readonly BatchTemplate[]
+): { pixelId: string; customEventType: string } | null {
+  let fallback: string | null = null;
+  for (const template of templates ?? []) {
+    const promoted = template?.raw?.promoted_object as Record<string, unknown> | undefined;
+    if (!promoted || typeof promoted !== "object") continue;
+    const pixelId = String(promoted.pixel_id ?? "").trim();
+    if (!META_ID.test(pixelId)) continue;
+    if (String(promoted.custom_event_type ?? "").trim().toUpperCase() === "LEAD")
+      return { pixelId, customEventType: "LEAD" };
+    fallback ??= pixelId;
+  }
+  return fallback ? { pixelId: fallback, customEventType: "LEAD" } : null;
+}
 
 export function batchAdsetName(folderName: string) {
   return folderName.trim();
@@ -291,7 +329,7 @@ export function validatePreset(settings: Omit<BatchLaunchPreset, "id" | "name">)
     throw new Error("Ungueltiges Budget.");
 }
 
-export function validateCopy(copy: BatchLaunchCopy) {
+export function validateCopy(copy: BatchLaunchCopy, destinationMode: BatchDestinationMode = "WEBSITE") {
   const keys: (keyof BatchLaunchCopy)[] = [
     "primaryText",
     "headline",
@@ -324,9 +362,17 @@ export function validateCopy(copy: BatchLaunchCopy) {
     throw new Error("Headline fehlt oder ist zu lang.");
   if (!/^\d+$/.test(copy.pageId) || (copy.instagramId && !/^\d+$/.test(copy.instagramId)))
     throw new Error("Facebook-Seite oder Instagram-ID ist ungueltig.");
-  const url = new URL(copy.landingUrl);
-  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password)
-    throw new Error("Ungueltige Ziel-URL.");
+  // Instant Forms keep users on Meta; a landing URL is optional there but must still be safe if given.
+  if (destinationMode !== "ON_AD" || copy.landingUrl.trim()) {
+    let url: URL;
+    try {
+      url = new URL(copy.landingUrl.trim());
+    } catch {
+      throw new Error("Ungueltige Ziel-URL.");
+    }
+    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password)
+      throw new Error("Ungueltige Ziel-URL.");
+  }
   if (!/^[A-Z_]{3,60}$/.test(copy.callToAction) || copy.urlTags.length > 2000)
     throw new Error("Ungueltiger Call-to-Action oder URL-Parameter.");
 }
@@ -336,7 +382,12 @@ export function buildAdSetPayload(
   campaign: BatchCampaign,
   template: Record<string, unknown>,
   settings: Omit<BatchLaunchPreset, "id" | "name">,
-  currency: string
+  currency: string,
+  options?: {
+    destinationMode?: BatchDestinationMode;
+    pageId?: string;
+    websiteConversion?: { pixelId: string; customEventType: string } | null;
+  }
 ) {
   batchCurrencyDigits(currency);
   validatePreset(settings);
@@ -347,9 +398,12 @@ export function buildAdSetPayload(
   const promoted = template.promoted_object as Record<string, unknown> | undefined;
   if (promoted?.product_set_id || promoted?.product_catalog_id || promoted?.application_id)
     throw new Error("Katalog- und App-Adsets werden nicht als Batch-Vorlage unterstuetzt.");
-  const destinationType = String(template.destination_type ?? "WEBSITE").toUpperCase();
+  const destinationType = String(template.destination_type ?? "WEBSITE").trim().toUpperCase() || "WEBSITE";
   if (!["WEBSITE", "UNDEFINED", "ON_AD"].includes(destinationType))
     throw new Error(`Das Ziel ${destinationType} wird nicht als Batch-Vorlage unterstuetzt.`);
+  const templateMode = detectTemplateDestinationMode(template);
+  const effectiveMode: BatchDestinationMode = options?.destinationMode ?? templateMode;
+  if (effectiveMode !== "ON_AD" && effectiveMode !== "WEBSITE") throw new Error("Ungueltiges Anzeigenziel.");
   if (template.is_dynamic_creative) throw new Error("Bitte ein Adset ohne Dynamic Creative als Vorlage auswaehlen.");
   if (!template.optimization_goal || !template.billing_event)
     throw new Error("Optimierungsziel oder Abrechnungsart fehlt in der Vorlage.");
@@ -383,13 +437,48 @@ export function buildAdSetPayload(
     name: name.trim(),
     campaign_id: campaign.id,
     status: "PAUSED",
-    targeting,
-    optimization_goal: template.optimization_goal,
-    billing_event: template.billing_event,
-    destination_type: destinationType === "ON_AD" ? "ON_AD" : "WEBSITE"
+    targeting
   };
-  for (const key of ["promoted_object", "attribution_spec", "dsa_beneficiary", "dsa_payor"]) {
-    if (template[key] !== undefined && template[key] !== null) result[key] = template[key];
+  const copyKeys = (keys: string[]) => {
+    for (const key of keys) if (template[key] !== undefined && template[key] !== null) result[key] = template[key];
+  };
+  if (effectiveMode === "ON_AD") {
+    if (!isLeadCampaignObjective(campaign.objective))
+      throw new Error("Meta Lead-Formulare werden nur in Lead-Kampagnen (OUTCOME_LEADS) unterstuetzt.");
+    const pageId =
+      typeof options?.pageId === "string" && META_ID.test(options.pageId)
+        ? options.pageId
+        : promoted && META_ID.test(String(promoted.page_id ?? ""))
+          ? String(promoted.page_id)
+          : null;
+    if (!pageId) throw new Error("Fuer Meta Lead-Formulare wird eine gueltige Facebook-Seite benoetigt.");
+    result.optimization_goal = "LEAD_GENERATION";
+    result.billing_event =
+      templateMode === "ON_AD" && typeof template.billing_event === "string" && template.billing_event
+        ? template.billing_event
+        : "IMPRESSIONS";
+    result.destination_type = "ON_AD";
+    // Only the page is valid here: Meta rejects pixel/catalog fields on Instant Form adsets.
+    result.promoted_object = { page_id: pageId };
+    // Website attribution windows (e.g. view-through on pixel events) do not apply to on-ad leads.
+    copyKeys(templateMode === "ON_AD" ? ["attribution_spec", "dsa_beneficiary", "dsa_payor"] : ["dsa_beneficiary", "dsa_payor"]);
+  } else if (templateMode === "ON_AD") {
+    // Lead Form template -> website landing page. Never carry the lead page or lead attribution over.
+    const conversion = options?.websiteConversion;
+    result.destination_type = "WEBSITE";
+    result.billing_event = "IMPRESSIONS";
+    if (conversion?.pixelId && META_ID.test(conversion.pixelId)) {
+      result.optimization_goal = "OFFSITE_CONVERSIONS";
+      result.promoted_object = { pixel_id: conversion.pixelId, custom_event_type: conversion.customEventType || "LEAD" };
+    } else {
+      result.optimization_goal = "LANDING_PAGE_VIEWS";
+    }
+    copyKeys(["dsa_beneficiary", "dsa_payor"]);
+  } else {
+    result.optimization_goal = template.optimization_goal;
+    result.billing_event = template.billing_event;
+    result.destination_type = "WEBSITE";
+    copyKeys(["promoted_object", "attribution_spec", "dsa_beneficiary", "dsa_payor"]);
   }
   if (!campaign.dailyBudget && !campaign.lifetimeBudget) {
     result.daily_budget = budgetMinorUnits(settings.dailyBudget, currency);
@@ -413,13 +502,15 @@ export function buildCreativePayload(
 ) {
   if (productExtension && destination.type !== "WEBSITE")
     throw new Error("Katalogartikel sind nur fuer Website-Anzeigen verfuegbar.");
-  validateCopy(copy);
+  if (destination.type === "ON_AD" && !META_ID.test(String(destination.leadFormId ?? "")))
+    throw new Error("Bitte ein gueltiges Meta Lead-Formular auswaehlen.");
+  validateCopy(copy, destination.type);
   copy = normalizeBatchCopy(copy);
   if (group.primaryText?.trim())
     copy = { ...copy, primaryText: group.primaryText.trim(), primaryTexts: [group.primaryText.trim()] };
   if (group.description !== undefined)
     copy = { ...copy, description: group.description, descriptions: [group.description] };
-  validateCopy(copy);
+  validateCopy(copy, destination.type);
   const variants = copyVariants(copy);
   const textAssets = {
     bodies: variants.primaryTexts.map((text) => ({ text })),
@@ -432,11 +523,16 @@ export function buildCreativePayload(
   if (copy.instagramId) story.instagram_user_id = copy.instagramId;
   const base = { name: group.name, object_story_spec: story, url_tags: copy.urlTags,
     ...productExtensionCreativeFields(productExtension), ...aiDisclosureCreativeFields(aiDisclosure) };
-  const link = destination.type === "ON_AD" ? "https://fb.me/" : copy.landingUrl;
+  const link = destination.type === "ON_AD" ? LEAD_FORM_PLACEHOLDER_LINK : copy.landingUrl;
   const cta = {
     type: copy.callToAction,
     value: destination.type === "ON_AD" ? { lead_gen_form_id: destination.leadFormId } : { link }
   };
+  // Meta's working video Lead Form creatives carry the placeholder link inside the CTA value.
+  const videoCta =
+    destination.type === "ON_AD"
+      ? { type: copy.callToAction, value: { link, lead_gen_form_id: destination.leadFormId } }
+      : cta;
   if (selected.length === 1) {
     const media = uploaded[selected[0]];
     if (file.kind === "image")
@@ -455,7 +551,7 @@ export function buildCreativePayload(
         message: copy.primaryText,
         title: copy.headline,
         link_description: copy.description,
-        call_to_action: cta
+        call_to_action: videoCta
       };
     return Object.values(variants).some((items) => items.length > 1)
       ? { ...base, asset_feed_spec: { ...textAssets, optimization_type: "DEGREES_OF_FREEDOM" } }

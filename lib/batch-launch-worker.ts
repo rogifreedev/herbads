@@ -5,7 +5,13 @@ import { getBatchLaunchJob, mapLaunchJob, type BatchLaunchJobRow } from "@/lib/b
 import { downloadBatchMedia } from "@/lib/batch-launch-drive";
 import { isRetryableDriveDownloadError } from "@/lib/batch-drive-download";
 import { prepareBatchImage } from "@/lib/batch-image-upload";
-import { buildCreativePayload, expandBatchDescriptionVariants, validateLaunchActivation } from "@/lib/batch-launch-plan";
+import {
+  buildCreativePayload,
+  expandBatchDescriptionVariants,
+  extractLeadFormIdFromCreative,
+  isLeadCampaignObjective,
+  validateLaunchActivation
+} from "@/lib/batch-launch-plan";
 import { AI_DISCLOSURE_API_VERSION, AI_DISCLOSURE_CREATIVE_FIELDS, hasAiDisclosure, type MetaAiDisclosureCreative } from "@/lib/batch-ai-disclosure";
 import { validateBatchIdentity } from "@/lib/batch-launch-identities";
 import { getLiveBatchIdentities } from "@/lib/meta/batch-identities";
@@ -137,6 +143,16 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
       if (rawCampaign.status !== "ACTIVE")
         throw new Error("Die Kampagne ist nicht mehr aktiv. Bitte eine aktive Kampagne auswaehlen.");
       validateBatchIdentity(input.copy, identities);
+      if (payload.creativeDestination?.type === "ON_AD" || payload.adsetPayload.destination_type === "ON_AD") {
+        if (!isLeadCampaignObjective(rawCampaign.objective))
+          throw new Error("Meta Lead-Formulare werden nur in Lead-Kampagnen (OUTCOME_LEADS) unterstuetzt.");
+        if (payload.creativeDestination?.type !== "ON_AD" || !/^\d+$/.test(String(payload.creativeDestination.leadFormId ?? "")))
+          throw new Error("Fuer dieses Lead-Formular-Adset fehlt eine gueltige Meta Lead-Formular-ID.");
+        const promoted = payload.adsetPayload.promoted_object as Record<string, unknown> | undefined;
+        if (payload.adsetPayload.destination_type !== "ON_AD" || payload.adsetPayload.optimization_goal !== "LEAD_GENERATION" ||
+            String(promoted?.page_id ?? "") !== input.copy.pageId)
+          throw new Error("Das Lead-Formular-Adset ist unvollstaendig (Ziel ON_AD, Optimierung LEAD_GENERATION und Facebook-Seite muessen uebereinstimmen). Bitte den Upload neu erstellen.");
+      }
       if (input.productExtension && !supportsProductExtension(String(rawCampaign.objective), payload.adsetPayload.destination_type))
         throw new Error("Katalogartikel benoetigen eine Sales- oder Traffic-Kampagne mit Website-Ziel.");
       await validateLiveBatchProductExtension(metaAccountId, input.productExtension);
@@ -253,7 +269,8 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
       } else {
         const group = input.groups.find((item) => !state.ads[item.id]?.adId ||
           (input.productExtension && state.ads[item.id]?.catalogVerifiedFormat !== "SA_COLLECTION") ||
-          (input.aiDisclosure && !state.ads[item.id]?.aiDisclosureVerified));
+          (input.aiDisclosure && !state.ads[item.id]?.aiDisclosureVerified) ||
+          (payload.creativeDestination?.type === "ON_AD" && !state.ads[item.id]?.leadFormVerified));
         if (group) {
           const ad = (state.ads[group.id] ??= {});
           if (!ad.creativeId) {
@@ -281,6 +298,15 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
                 throw new Error("Meta hat die Collection mit dem gewaehlten Produktset ohne Carousel nicht bestaetigt. Anzeigenerstellung angehalten; bitte die Katalog- und Formateinstellungen pruefen.");
               ad.catalogVerified = true;
               ad.catalogVerifiedFormat = "SA_COLLECTION";
+            }
+            if (payload.creativeDestination?.type === "ON_AD" && !ad.leadFormVerified) {
+              // Never create an ad unless Meta confirms the creative opens the selected Instant Form.
+              const creative = await metaLaunchRequest<Record<string, unknown>>(
+                `${ad.creativeId}?fields=id,object_story_spec,asset_feed_spec`
+              );
+              if (extractLeadFormIdFromCreative(creative) !== payload.creativeDestination.leadFormId)
+                throw new Error("Meta hat das ausgewaehlte Lead-Formular fuer das Creative nicht bestaetigt. Anzeigenerstellung angehalten; bitte das Formular und Creative in Meta pruefen.");
+              ad.leadFormVerified = true;
             }
             if (!ad.adId && await ensureCreatedAdsetPaused(state.adsetId!)) {
               ad.adId = await createObject(`ad:${group.id}`, `${metaAccountId}/ads`, {

@@ -14,10 +14,15 @@ import {
   settingsFromAdset,
   adsetGeography,
   adsetLocales,
-  validateLaunchActivation
+  validateLaunchActivation,
+  detectTemplateDestinationMode,
+  extractLeadFormIdFromCreative,
+  findFallbackWebsiteConversion,
+  isLeadCampaignObjective
 } from "@/lib/batch-launch-plan";
 import type { BatchAdGroup, BatchLaunchCopy } from "@/lib/batch-launch-types";
 import { campaign, copy, feed, media, settings, story, template } from "./batch-launch-fixtures";
+import { copyFromCreative } from "@/lib/batch-launch-copy";
 
 describe("batch adset names", () => {
   it("uses only the batch name and preserves its numbering", () => {
@@ -379,10 +384,15 @@ describe("paused adset payloads", () => {
     expect(() => buildAdSetPayload("Batch", campaign, template, { ...settings, countries: [] }, "EUR")).toThrow();
   });
   it("preserves Meta Instant Form adsets while rejecting unrelated destinations", () => {
-    expect(buildAdSetPayload("Batch", campaign, { ...template, destination_type: "ON_AD" }, settings, "EUR")).toHaveProperty(
-      "destination_type",
-      "ON_AD"
-    );
+    expect(
+      buildAdSetPayload(
+        "Batch",
+        { ...campaign, objective: "OUTCOME_LEADS" },
+        { ...template, destination_type: "ON_AD", promoted_object: { page_id: "123" } },
+        settings,
+        "EUR"
+      )
+    ).toHaveProperty("destination_type", "ON_AD");
     expect(() =>
       buildAdSetPayload("Batch", campaign, { ...template, destination_type: "MESSENGER" }, settings, "EUR")
     ).toThrow(/MESSENGER/);
@@ -488,5 +498,205 @@ describe("Meta creative payloads", () => {
       /Anzeigentexte/
     );
     expect(() => validateCopy({ ...copy, landingUrl: "javascript:alert(1)" })).toThrow(/Ziel-URL/);
+  });
+});
+
+describe("Meta Lead Form destinations", () => {
+  const leads = { ...campaign, objective: "OUTCOME_LEADS" };
+  const leadTemplate = {
+    ...template,
+    optimization_goal: "LEAD_GENERATION",
+    billing_event: "IMPRESSIONS",
+    destination_type: "ON_AD",
+    promoted_object: { page_id: "123" },
+    attribution_spec: [{ event_type: "CLICK_THROUGH", window_days: 1 }]
+  };
+  const websiteTemplate = { ...template, attribution_spec: [{ event_type: "VIEW_THROUGH", window_days: 1 }] };
+
+  it("recognizes lead objectives", () => {
+    expect(isLeadCampaignObjective(" outcome_leads ")).toBe(true);
+    expect(isLeadCampaignObjective("OUTCOME_SALES")).toBe(false);
+    expect(isLeadCampaignObjective(null)).toBe(false);
+  });
+
+  it("detects the template destination mode", () => {
+    expect(detectTemplateDestinationMode({ destination_type: "on_ad" })).toBe("ON_AD");
+    expect(detectTemplateDestinationMode({ optimization_goal: "LEAD_GENERATION" })).toBe("ON_AD");
+    expect(detectTemplateDestinationMode({ destination_type: "WEBSITE", optimization_goal: "OFFSITE_CONVERSIONS" })).toBe("WEBSITE");
+    expect(detectTemplateDestinationMode({ optimization_goal: "OFFSITE_CONVERSIONS" })).toBe("WEBSITE");
+    expect(detectTemplateDestinationMode(null)).toBe("WEBSITE");
+  });
+
+  it("finds a fallback website pixel, preferring LEAD events", () => {
+    const t = (id: string, promoted?: Record<string, unknown>) => ({ id, name: id, campaignId: "1", raw: { promoted_object: promoted } });
+    expect(
+      findFallbackWebsiteConversion([
+        t("a", { page_id: "1" }),
+        t("b", { pixel_id: "222", custom_event_type: "PURCHASE" }),
+        t("c", { pixel_id: "333", custom_event_type: "lead" })
+      ])
+    ).toEqual({ pixelId: "333", customEventType: "LEAD" });
+    expect(findFallbackWebsiteConversion([t("b", { pixel_id: "222", custom_event_type: "PURCHASE" })])).toEqual({
+      pixelId: "222",
+      customEventType: "LEAD"
+    });
+    expect(findFallbackWebsiteConversion([t("a", { page_id: "1" }), t("x", { pixel_id: "abc" }), t("y")])).toBeNull();
+  });
+
+  it("extracts lead form IDs from nested creatives safely", () => {
+    expect(extractLeadFormIdFromCreative(null)).toBeNull();
+    expect(extractLeadFormIdFromCreative("123")).toBeNull();
+    expect(extractLeadFormIdFromCreative({ asset_feed_spec: { call_to_actions: [{ value: { lead_gen_form_id: "555" } }] } })).toBe("555");
+    expect(extractLeadFormIdFromCreative({ object_story_spec: { link_data: { call_to_action: { value: { lead_gen_form_id: "bad" } } } } })).toBeNull();
+  });
+
+  it("imports CTA and lead form from Instant Form placement creatives without the fb.me placeholder", () => {
+    const result = copyFromCreative({
+      object_story_spec: { page_id: "123" },
+      asset_feed_spec: {
+        bodies: [{ text: "Body" }],
+        titles: [{ text: "Title" }],
+        link_urls: [{ website_url: "https://fb.me/" }],
+        call_to_actions: [{ type: "SIGN_UP", value: { link: "https://fb.me/", lead_gen_form_id: "777" } }]
+      }
+    });
+    expect(result.leadFormId).toBe("777");
+    expect(result.copy).toMatchObject({ callToAction: "SIGN_UP", landingUrl: "", pageId: "123" });
+    expect(copyFromCreative({ object_story_spec: { link_data: { link: "https://example.com" } } })).not.toHaveProperty("leadFormId");
+  });
+
+  it("allows an empty landing URL only for Instant Forms", () => {
+    expect(() => validateCopy({ ...copy, landingUrl: "" }, "ON_AD")).not.toThrow();
+    expect(() => validateCopy({ ...copy, landingUrl: "  " }, "ON_AD")).not.toThrow();
+    expect(() => validateCopy({ ...copy, landingUrl: "javascript:alert(1)" }, "ON_AD")).toThrow(/Ziel-URL/);
+    expect(() => validateCopy({ ...copy, landingUrl: "https://user:pw@example.com" }, "ON_AD")).toThrow(/Ziel-URL/);
+    expect(() => validateCopy({ ...copy, landingUrl: "" })).toThrow(/Ziel-URL/);
+    expect(() => validateCopy({ ...copy, landingUrl: "" }, "WEBSITE")).toThrow(/Ziel-URL/);
+  });
+
+  it("treats LEAD_GENERATION templates without destination_type as Instant Forms", () => {
+    const { destination_type: _omit, ...withoutDestination } = leadTemplate;
+    const payload = buildAdSetPayload("Batch", leads, withoutDestination, settings, "EUR");
+    expect(payload).toMatchObject({
+      destination_type: "ON_AD",
+      optimization_goal: "LEAD_GENERATION",
+      billing_event: "IMPRESSIONS",
+      promoted_object: { page_id: "123" },
+      attribution_spec: leadTemplate.attribution_spec
+    });
+  });
+
+  it("converts a website template to an Instant Form adset and strips website conversion fields", () => {
+    const payload = buildAdSetPayload("Batch", leads, websiteTemplate, settings, "EUR", {
+      destinationMode: "ON_AD",
+      pageId: "999"
+    });
+    expect(payload).toMatchObject({
+      destination_type: "ON_AD",
+      optimization_goal: "LEAD_GENERATION",
+      billing_event: "IMPRESSIONS",
+      promoted_object: { page_id: "999" }
+    });
+    expect(payload.promoted_object).toEqual({ page_id: "999" });
+    expect(payload).not.toHaveProperty("attribution_spec");
+  });
+
+  it("requires a valid page and a lead campaign for Instant Forms", () => {
+    expect(() => buildAdSetPayload("Batch", leads, websiteTemplate, settings, "EUR", { destinationMode: "ON_AD" })).toThrow(
+      /Facebook-Seite/
+    );
+    expect(() =>
+      buildAdSetPayload("Batch", leads, websiteTemplate, settings, "EUR", { destinationMode: "ON_AD", pageId: "abc" })
+    ).toThrow(/Facebook-Seite/);
+    expect(() =>
+      buildAdSetPayload("Batch", campaign, websiteTemplate, settings, "EUR", { destinationMode: "ON_AD", pageId: "999" })
+    ).toThrow(/OUTCOME_LEADS/);
+    expect(() => buildAdSetPayload("Batch", campaign, leadTemplate, settings, "EUR")).toThrow(/OUTCOME_LEADS/);
+  });
+
+  it("converts an Instant Form template to a website pixel adset", () => {
+    const payload = buildAdSetPayload("Batch", leads, leadTemplate, settings, "EUR", {
+      destinationMode: "WEBSITE",
+      websiteConversion: { pixelId: "222", customEventType: "LEAD" }
+    });
+    expect(payload).toMatchObject({
+      destination_type: "WEBSITE",
+      optimization_goal: "OFFSITE_CONVERSIONS",
+      billing_event: "IMPRESSIONS",
+      promoted_object: { pixel_id: "222", custom_event_type: "LEAD" }
+    });
+    expect(payload).not.toHaveProperty("attribution_spec");
+  });
+
+  it("falls back to landing page views without a page promoted object when no pixel exists", () => {
+    for (const websiteConversion of [null, undefined, { pixelId: "bad", customEventType: "LEAD" }]) {
+      const payload = buildAdSetPayload("Batch", leads, leadTemplate, settings, "EUR", {
+        destinationMode: "WEBSITE",
+        websiteConversion
+      });
+      expect(payload).toMatchObject({ destination_type: "WEBSITE", optimization_goal: "LANDING_PAGE_VIEWS", billing_event: "IMPRESSIONS" });
+      expect(payload).not.toHaveProperty("promoted_object");
+      expect(payload).not.toHaveProperty("attribution_spec");
+    }
+  });
+
+  it("keeps website templates unchanged without options", () => {
+    const payload = buildAdSetPayload("Batch", campaign, websiteTemplate, settings, "EUR");
+    expect(payload).toMatchObject({
+      destination_type: "WEBSITE",
+      optimization_goal: "OFFSITE_CONVERSIONS",
+      promoted_object: websiteTemplate.promoted_object,
+      attribution_spec: websiteTemplate.attribution_spec
+    });
+  });
+
+  const single: BatchAdGroup = { id: "ad-1", name: "Ad", feedFileId: "feed", storyFileId: null };
+  const destination = { type: "ON_AD" as const, leadFormId: "123456" };
+
+  it("builds single image Instant Form creatives without a landing URL", () => {
+    const payload = buildCreativePayload(single, [feed], { feed: { imageHash: "hash" } }, { ...copy, landingUrl: "" }, destination);
+    expect(payload).toHaveProperty("object_story_spec.link_data.link", "https://fb.me/");
+    expect(payload).toHaveProperty("object_story_spec.link_data.call_to_action", {
+      type: copy.callToAction,
+      value: { lead_gen_form_id: "123456" }
+    });
+  });
+
+  it("builds single video Instant Form creatives with link and form in the CTA", () => {
+    const payload = buildCreativePayload(
+      single,
+      [{ ...feed, kind: "video" }],
+      { feed: { videoId: "11", thumbnailUrl: "https://example.com/1.jpg" } },
+      { ...copy, landingUrl: "" },
+      destination
+    );
+    expect(payload).toHaveProperty("object_story_spec.video_data.call_to_action", {
+      type: copy.callToAction,
+      value: { link: "https://fb.me/", lead_gen_form_id: "123456" }
+    });
+  });
+
+  it("builds placement-paired Instant Form creatives with an empty landing URL", () => {
+    const payload = buildCreativePayload(
+      { ...single, storyFileId: "story" },
+      [feed, story],
+      { feed: { imageHash: "h1" }, story: { imageHash: "h2" } },
+      { ...copy, landingUrl: "" },
+      destination
+    );
+    expect(payload).toHaveProperty("asset_feed_spec.link_urls", [{ website_url: "https://fb.me/" }]);
+    expect(payload).toHaveProperty("asset_feed_spec.call_to_actions", [
+      { type: copy.callToAction, value: { link: "https://fb.me/", lead_gen_form_id: "123456" } }
+    ]);
+  });
+
+  it("rejects invalid lead forms and empty website URLs", () => {
+    for (const leadFormId of ["", "abc", "12a"])
+      expect(() =>
+        buildCreativePayload(single, [feed], { feed: { imageHash: "hash" } }, copy, { type: "ON_AD", leadFormId })
+      ).toThrow(/Lead-Formular/);
+    expect(() => buildCreativePayload(single, [feed], { feed: { imageHash: "hash" } }, { ...copy, landingUrl: "" })).toThrow(
+      /Ziel-URL/
+    );
   });
 });

@@ -36,6 +36,46 @@
       "note": "Meta kann den Anzeigen ein KI-Info-Label hinzufügen.",
       "about": "Über KI-Transparenz"
     },
+    "leadForm": {
+      "title": "Ziel der Lead-Anzeigen",
+      "description": "Lege fest, ob Leads direkt in Meta oder auf deiner Landingpage gesammelt werden.",
+      "modeLabel": "Ziel-Modus",
+      "onAd": "Meta Lead-Formular (Instant Form)",
+      "onAdHint": "Nutzer senden ihre Daten direkt in Meta, ohne Facebook oder Instagram zu verlassen.",
+      "website": "Landingpage (Website)",
+      "websiteHint": "Nutzer werden auf eine externe Landing-URL weitergeleitet.",
+      "convertToOnAd": "Das Referenz-Adset nutzt eine Website. Das neue Adset wird in ein Meta Instant Form (LEAD_GENERATION · ON_AD) mit der gewählten Facebook-Seite umgewandelt.",
+      "convertToWebsitePixel": "Das Referenz-Adset nutzt ein Instant Form. Das neue Adset wird auf Website umgestellt (OFFSITE_CONVERSIONS · LEAD mit Pixel {pixelId}).",
+      "convertToWebsiteLpv": "Das Referenz-Adset nutzt ein Instant Form. Das neue Adset wird auf Website umgestellt (LANDING_PAGE_VIEWS), da kein Pixel mit Lead-Event gefunden wurde.",
+      "pageRequired": "Lead-Formulare gehören zu einer Facebook-Seite. Bitte zuerst oben eine Facebook-Seite auswählen.",
+      "pageLink": "Zur Seitenauswahl",
+      "form": "Lead-Formular",
+      "selectForm": "Lead-Formular auswählen",
+      "refresh": "Lead-Formulare aktualisieren",
+      "loading": "Lead-Formulare werden geladen…",
+      "loadError": "Lead-Formulare konnten nicht geladen werden.",
+      "noForms": "Für diese Seite wurden keine Lead-Formulare gefunden.",
+      "unavailable": "Nicht in der Liste ({id})",
+      "templateBadge": "Referenz-Adset",
+      "status": {
+        "ACTIVE": "Aktiv",
+        "ARCHIVED": "Archiviert",
+        "DELETED": "Gelöscht",
+        "DRAFT": "Entwurf"
+      },
+      "warnings": {
+        "pageFormsUnavailable": "Die Lead-Formulare dieser Seite konnten nicht vollständig geladen werden (fehlende Seitenberechtigung). Du kannst eine Formular-ID manuell eingeben.",
+        "templateFormsUnavailable": "Das Lead-Formular des Referenz-Adsets konnte nicht gelesen werden."
+      },
+      "manualId": "Formular-ID manuell eingeben (optional)",
+      "manualIdHint": "Die numerische ID findest du im Meta Werbeanzeigenmanager oder in der Formularbibliothek der Seite.",
+      "selectedSummary": "Instant Form aktiv · Keine Landing-URL erforderlich",
+      "selectedId": "Formular-ID {id}",
+      "noLandingUrl": "Meta Instant Form – es wird keine Landing-URL benötigt",
+      "destination": "Ziel",
+      "destinationOnAd": "Meta Instant Form (ON_AD)",
+      "destinationWebsite": "Website"
+    },
     "catalogProducts": {
       "assignedCatalogsUnavailable": "Direkt zugewiesene Kataloge konnten nicht geladen werden. Die Auswahl ist möglicherweise unvollständig.",
       "ownedCatalogsUnavailable": "Eigene Kataloge des Konto-Unternehmens konnten nicht geladen werden. Andere verfügbare Kataloge bleiben auswählbar.",
@@ -101,7 +141,8 @@
       "identitiesLoading": "Die Facebook- und Instagram-Auswahl wird noch geladen.",
       "identitiesError": "Die Facebook- und Instagram-Auswahl konnte nicht geladen werden. Bitte aktualisieren.",
       "landingUrl": "Eine vollständige Ziel-URL mit https:// oder http:// eingeben.",
-      "budget": "Ein gültiges Tagesbudget größer als 0 in der Kontowährung eingeben."
+      "budget": "Ein gültiges Tagesbudget größer als 0 in der Kontowährung eingeben.",
+      "leadForm": "Ein gültiges Meta Lead-Formular (Instant Form) für die gewählte Facebook-Seite auswählen."
     },
     "uploadOverview": "Alle Uploads", "pausing": "Wird angehalten", "cancelling": "Wird abgebrochen",
     "statusRefreshError": "Status konnte nicht aktualisiert werden. Die Hintergrundverarbeitung ist davon unabhängig.",

@@ -36,6 +36,46 @@
       "note": "Meta potrebbe aggiungere un'etichetta con informazioni sull'IA alle inserzioni.",
       "about": "Informazioni sulla trasparenza dell'IA"
     },
+    "leadForm": {
+      "title": "Destinazione delle inserzioni lead",
+      "description": "Scegli se raccogliere i lead direttamente su Meta o sulla tua landing page.",
+      "modeLabel": "Modalità di destinazione",
+      "onAd": "Modulo lead Meta (Instant Form)",
+      "onAdHint": "Gli utenti inviano i propri dati direttamente su Meta, senza lasciare Facebook o Instagram.",
+      "website": "Landing page (sito web)",
+      "websiteHint": "Gli utenti vengono indirizzati a un URL di destinazione esterno.",
+      "convertToOnAd": "L'adset di riferimento usa un sito web. Il nuovo adset verrà convertito in un Instant Form Meta (LEAD_GENERATION · ON_AD) con la pagina Facebook selezionata.",
+      "convertToWebsitePixel": "L'adset di riferimento usa un Instant Form. Il nuovo adset verrà convertito in sito web (OFFSITE_CONVERSIONS · LEAD con pixel {pixelId}).",
+      "convertToWebsiteLpv": "L'adset di riferimento usa un Instant Form. Il nuovo adset verrà convertito in sito web (LANDING_PAGE_VIEWS), perché non è stato trovato alcun pixel con evento lead.",
+      "pageRequired": "I moduli lead appartengono a una pagina Facebook. Seleziona prima una pagina Facebook qui sopra.",
+      "pageLink": "Vai alla selezione della pagina",
+      "form": "Modulo lead",
+      "selectForm": "Seleziona un modulo lead",
+      "refresh": "Aggiorna i moduli lead",
+      "loading": "Caricamento dei moduli lead…",
+      "loadError": "Impossibile caricare i moduli lead.",
+      "noForms": "Nessun modulo lead trovato per questa pagina.",
+      "unavailable": "Non presente nell'elenco ({id})",
+      "templateBadge": "Adset di riferimento",
+      "status": {
+        "ACTIVE": "Attivo",
+        "ARCHIVED": "Archiviato",
+        "DELETED": "Eliminato",
+        "DRAFT": "Bozza"
+      },
+      "warnings": {
+        "pageFormsUnavailable": "Non è stato possibile caricare tutti i moduli lead di questa pagina (autorizzazione della pagina mancante). Puoi inserire manualmente l'ID di un modulo.",
+        "templateFormsUnavailable": "Non è stato possibile leggere il modulo lead dell'adset di riferimento."
+      },
+      "manualId": "Inserisci manualmente l'ID del modulo (facoltativo)",
+      "manualIdHint": "Trovi l'ID numerico in Gestione inserzioni di Meta o nella libreria dei moduli della pagina.",
+      "selectedSummary": "Instant Form attivo · Nessun URL di destinazione richiesto",
+      "selectedId": "ID modulo {id}",
+      "noLandingUrl": "Instant Form Meta – non è necessario alcun URL di destinazione",
+      "destination": "Destinazione",
+      "destinationOnAd": "Instant Form Meta (ON_AD)",
+      "destinationWebsite": "Sito web"
+    },
     "catalogProducts": {
       "assignedCatalogsUnavailable": "Impossibile caricare i cataloghi assegnati direttamente. L'elenco potrebbe essere incompleto.",
       "ownedCatalogsUnavailable": "Impossibile caricare i cataloghi di proprietà dell'azienda dell'account. Gli altri cataloghi disponibili restano selezionabili.",
@@ -101,7 +141,8 @@
       "identitiesLoading": "Caricamento della selezione Facebook e Instagram ancora in corso.",
       "identitiesError": "Impossibile caricare la selezione Facebook e Instagram. Aggiorna la selezione.",
       "landingUrl": "Inserisci un URL di destinazione completo con https:// o http://.",
-      "budget": "Inserisci un budget giornaliero valido maggiore di 0 nella valuta dell'account."
+      "budget": "Inserisci un budget giornaliero valido maggiore di 0 nella valuta dell'account.",
+      "leadForm": "Seleziona un modulo per inserzioni Meta (Instant Form) valido per la pagina Facebook scelta."
     },
     "uploadOverview": "Tutti i caricamenti", "pausing": "Arresto in corso", "cancelling": "Annullamento in corso",
     "statusRefreshError": "Impossibile aggiornare lo stato. L'elaborazione in background è indipendente.",

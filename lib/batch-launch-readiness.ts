@@ -1,6 +1,6 @@
 import { normalizeBatchCopy } from "@/lib/batch-launch-copy";
 import { budgetMinorUnits, normalizeBatchCurrency } from "@/lib/batch-launch-plan";
-import type { BatchLaunchCopy, BatchLaunchIdentities } from "@/lib/batch-launch-types";
+import type { BatchDestinationMode, BatchLaunchCopy, BatchLaunchIdentities } from "@/lib/batch-launch-types";
 
 export const batchLaunchBlockerTargets = {
   catalog: "launch-catalog",
@@ -25,6 +25,7 @@ export const batchLaunchBlockerTargets = {
   identitiesLoading: "launch-identities",
   identitiesError: "launch-identities",
   landingUrl: "launch-landingUrl",
+  leadForm: "launch-lead-form",
   budget: "launch-budget"
 } as const;
 
@@ -51,6 +52,9 @@ type Readiness = {
   identities?: BatchLaunchIdentities;
   identitiesLoading?: boolean;
   identitiesError?: string;
+  destinationMode?: BatchDestinationMode;
+  leadFormId?: string;
+  leadFormsLoading?: boolean;
 };
 
 // The displayed reasons and both submit buttons must use the same readiness checks.
@@ -85,11 +89,16 @@ export function getBatchLaunchBlockers(value: Readiness) {
     !value.identities.instagramAccounts.some((item) => item.id === copy.instagramId)
   )
     reasons.push("instagram");
-  try {
-    const url = new URL(copy.landingUrl);
-    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) reasons.push("landingUrl");
-  } catch {
-    reasons.push("landingUrl");
+  if (value.destinationMode === "ON_AD") {
+    // Instant Form ads keep users inside Meta, so no landing URL is required.
+    if (!/^\d+$/.test(value.leadFormId ?? "") || value.leadFormsLoading) reasons.push("leadForm");
+  } else {
+    try {
+      const url = new URL(copy.landingUrl);
+      if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) reasons.push("landingUrl");
+    } catch {
+      reasons.push("landingUrl");
+    }
   }
   if (!value.campaignBudget && currency) {
     try {

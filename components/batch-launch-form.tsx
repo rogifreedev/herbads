@@ -31,6 +31,7 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { BatchTemplateSelect } from "@/components/batch-template-select";
 import { BatchCatalogFields } from "@/components/batch-catalog-fields";
+import { BatchLeadFormFields } from "@/components/batch-lead-form-fields";
 import { BatchCopyGenerator } from "@/components/batch-copy-generator";
 import { supportsProductExtension } from "@/lib/batch-product-extension";
 import { MAX_COPY_VARIANTS, normalizeBatchCopy } from "@/lib/batch-launch-copy";
@@ -51,7 +52,10 @@ import {
   adsetLocales,
   batchAdsetName,
   batchCurrencyDigits,
+  detectTemplateDestinationMode,
   expandBatchDescriptionVariants,
+  findFallbackWebsiteConversion,
+  isLeadCampaignObjective,
   normalizeBatchCurrency,
   groupBatchMedia,
   sameCountrySelection,
@@ -59,6 +63,7 @@ import {
 } from "@/lib/batch-launch-plan";
 import type {
   BatchAdGroup,
+  BatchDestinationMode,
   BatchLaunchAccountContext,
   BatchLaunchMedia,
   BatchLaunchOptions,
@@ -74,6 +79,10 @@ import type {
 
 const selectClass =
   "h-10 w-full min-w-0 rounded-md border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50";
+const websiteCtas = ["SHOP_NOW", "LEARN_MORE", "SIGN_UP", "BOOK_NOW", "CONTACT_US", "GET_QUOTE", "DOWNLOAD", "SEE_DETAILS",
+  "APPLY_NOW", "GET_OFFER", "SUBSCRIBE"];
+const leadFormCtas = ["LEARN_MORE", "SEE_DETAILS", "SIGN_UP", "APPLY_NOW", "GET_OFFER", "GET_QUOTE", "SUBSCRIBE", "BOOK_NOW",
+  "CONTACT_US", "DOWNLOAD", "SHOP_NOW"];
 const emptyCopy: BatchLaunchCopy = {
   primaryText: "",
   headline: "",
@@ -159,6 +168,12 @@ export function BatchLaunchForm({
   const [templateId, setTemplateId] = useState("");
   const [activate, setActivate] = useState(false);
   const [productExtension, setProductExtension] = useState<BatchProductExtension>();
+  // null follows the reference adset; a value is an explicit ON_AD <-> WEBSITE conversion.
+  const [destinationOverride, setDestinationOverride] = useState<BatchDestinationMode | null>(
+    variantDraft?.destinationMode ?? null
+  );
+  const [leadFormId, setLeadFormId] = useState(variantDraft?.leadFormId ?? "");
+  const [leadFormsLoading, setLeadFormsLoading] = useState(false);
   const [aiDisclosure, setAiDisclosure] = useState(false);
   const [catalogReady, setCatalogReady] = useState(false);
   const [confirmActivation, setConfirmActivation] = useState(false);
@@ -255,6 +270,8 @@ export function BatchLaunchForm({
         copyEdits.current = 0;
         setActivate(false);
         setProductExtension(variantDraft?.productExtension);
+        setDestinationOverride(variantDraft?.destinationMode ?? null);
+        setLeadFormId(variantDraft?.leadFormId ?? "");
         setAiDisclosure(variantDraft?.aiDisclosure === true);
         setCatalogReady(false);
         setConfirmActivation(false);
@@ -297,6 +314,8 @@ export function BatchLaunchForm({
       .then((data) => {
         if (controller.signal.aborted) return;
         setTemplateCopy({ request: copyRequest, sources: data.sources });
+        const templateLeadFormId = data.sources[0]?.leadFormId ?? "";
+        if (templateLeadFormId) setLeadFormId((current) => current || templateLeadFormId);
         // A delayed template response must not replace edits made while it was loading.
         if (copyEdits.current === copyRequest.editVersion) {
           setCopy(copyFields(data.sources[0]?.copy ?? emptyCopy));
@@ -451,6 +470,13 @@ export function BatchLaunchForm({
   const templateGeo = adsetGeography(template?.raw.targeting);
   const inheritedLocations = sameCountrySelection(templateGeo.countries, countries) ? templateGeo.locations : [];
   const campaignBudget = Boolean(campaign?.dailyBudget || campaign?.lifetimeBudget);
+  const isLeadCampaign = isLeadCampaignObjective(campaign?.objective);
+  const templateMode: BatchDestinationMode = detectTemplateDestinationMode(template?.raw);
+  const effectiveDestinationMode: BatchDestinationMode = isLeadCampaign ? (destinationOverride ?? templateMode) : "WEBSITE";
+  const websiteConversion = findFallbackWebsiteConversion(context?.templates ?? []);
+  const catalogSupported =
+    effectiveDestinationMode === "WEBSITE" &&
+    supportsProductExtension(campaign?.objective, isLeadCampaign ? effectiveDestinationMode : template?.raw.destination_type);
   const currency = normalizeBatchCurrency(account?.currency);
   const currencyDigits = currency ? batchCurrencyDigits(currency) : 2;
   const money = (value: number) =>
@@ -521,8 +547,39 @@ export function BatchLaunchForm({
     identitiesError,
     productExtensionEnabled: Boolean(productExtension),
     productExtensionReady: catalogReady,
-    productExtensionSupported: supportsProductExtension(campaign?.objective, template?.raw.destination_type)
+    productExtensionSupported: catalogSupported,
+    destinationMode: effectiveDestinationMode,
+    leadFormId,
+    leadFormsLoading: effectiveDestinationMode === "ON_AD" && leadFormsLoading
   });
+
+  // Instant Forms keep users in Meta: catalog products and SHOP_NOW only fit website traffic.
+  function applyLeadFormDefaults() {
+    setProductExtension(undefined);
+    setCatalogReady(false);
+    setCopy((current) => (current.callToAction === "SHOP_NOW" ? { ...current, callToAction: "LEARN_MORE" } : current));
+  }
+
+  function resetDestination(nextCampaignId: string, nextTemplateId: string) {
+    setDestinationOverride(null);
+    setLeadFormId("");
+    const nextCampaign = context?.campaigns.find((item) => item.id === nextCampaignId);
+    const nextTemplate = context?.templates.find((item) => item.id === nextTemplateId);
+    if (isLeadCampaignObjective(nextCampaign?.objective) && detectTemplateDestinationMode(nextTemplate?.raw) === "ON_AD")
+      applyLeadFormDefaults();
+  }
+
+  function changeDestinationMode(next: BatchDestinationMode) {
+    setDestinationOverride(next);
+    if (next === "ON_AD") {
+      applyLeadFormDefaults();
+      return;
+    }
+    const landingUrl = copy.landingUrl.trim().toLowerCase();
+    // fb.me links come from Instant Form ads and must not become the website destination.
+    if (landingUrl.startsWith("https://fb.me") || landingUrl.startsWith("http://fb.me"))
+      setCopy((current) => ({ ...current, landingUrl: "" }));
+  }
 
   function selectIdentity(key: "pageId" | "instagramId", value: string) {
     setIdentitySelection((current) => ({
@@ -545,12 +602,13 @@ export function BatchLaunchForm({
     );
   }
 
-  function chooseTemplate(id: string, replaceSettings = false) {
+  function chooseTemplate(id: string, replaceSettings = false, nextCampaignId = campaignId) {
     if (!currency) {
       setError(t("blockers.currency"));
       return;
     }
     setTemplateId(id);
+    resetDestination(nextCampaignId, id);
     loadTemplateCopy(id, replaceSettings || !copyEdits.current);
     const selected = context?.templates.find((item) => item.id === id);
     if (!presetId || replaceSettings) {
@@ -700,7 +758,9 @@ export function BatchLaunchForm({
           templateId,
           name,
           settings: { dailyBudget, countries, locales: namedLocales },
-          copy,
+          copy: effectiveDestinationMode === "ON_AD" ? { ...copy, landingUrl: "" } : copy,
+          destinationMode: effectiveDestinationMode,
+          ...(effectiveDestinationMode === "ON_AD" ? { leadFormId } : {}),
           productExtension,
           aiDisclosure,
           groups
@@ -741,6 +801,8 @@ export function BatchLaunchForm({
     setLocales(draft.settings.locales);
     setCopy(copyFields(draft.copy));
     setProductExtension(draft.productExtension);
+    setDestinationOverride(draft.destinationMode ?? null);
+    setLeadFormId(draft.leadFormId ?? "");
     setAiDisclosure(draft.aiDisclosure === true);
     setCatalogReady(false);
     copyEdits.current++;
@@ -1020,8 +1082,11 @@ export function BatchLaunchForm({
                               (item) => item.campaignId === event.target.value && favoriteIds.includes(item.id)
                             )?.id ??
                               context.templates.find((item) => item.campaignId === event.target.value)?.id ??
-                              ""
+                              "",
+                            false,
+                            event.target.value
                           );
+                        else resetDestination(event.target.value, templateId);
                       }}
                     >
                       <option value="">{t("choose")}</option>
@@ -1093,6 +1158,10 @@ export function BatchLaunchForm({
                   <details className="min-w-0 text-sm md:col-span-2">
                     <summary className="cursor-pointer text-muted-foreground">{t("inherited")}</summary>
                     <dl className="mt-3 grid gap-2 text-xs sm:grid-cols-2">
+                      <div>
+                        <dt className="text-muted-foreground">{t("leadForm.destination")}</dt>
+                        <dd>{t(templateMode === "ON_AD" ? "leadForm.destinationOnAd" : "leadForm.destinationWebsite")}</dd>
+                      </div>
                       <div>
                         <dt className="text-muted-foreground">{t("optimization")}</dt>
                         <dd>{String(template.raw.optimization_goal ?? "-")}</dd>
@@ -1390,9 +1459,26 @@ export function BatchLaunchForm({
                   </Field>
                 </div>
               </section>
-              <BatchCatalogFields key={`${clientId}:${optionsAccountId}`} endpoint={endpoint} accountId={optionsAccountId}
-                value={productExtension} supported={supportsProductExtension(campaign?.objective, template?.raw.destination_type)}
-                onChange={(value) => { setCatalogReady(false); setProductExtension(value); }} onReadyChange={setCatalogReady} />
+              <BatchLeadFormFields
+                endpoint={endpoint}
+                accountId={optionsAccountId}
+                pageId={copy.pageId}
+                templateId={templateId}
+                isLeadCampaign={isLeadCampaign}
+                templateMode={templateMode}
+                destinationMode={effectiveDestinationMode}
+                leadFormId={leadFormId}
+                websiteConversion={websiteConversion}
+                disabled={saving}
+                onDestinationModeChange={changeDestinationMode}
+                onLeadFormChange={setLeadFormId}
+                onLoadingChange={setLeadFormsLoading}
+              />
+              {effectiveDestinationMode === "WEBSITE" || productExtension ? (
+                <BatchCatalogFields key={`${clientId}:${optionsAccountId}`} endpoint={endpoint} accountId={optionsAccountId}
+                  value={productExtension} supported={catalogSupported}
+                  onChange={(value) => { setCatalogReady(false); setProductExtension(value); }} onReadyChange={setCatalogReady} />
+              ) : null}
               <section id="launch-ai-media" className="space-y-2 border-b border-border pb-6">
                 <Label htmlFor="launch-ai-disclosure" className="flex cursor-pointer items-start gap-3 text-base leading-6">
                   <input id="launch-ai-disclosure" type="checkbox" checked={aiDisclosure} disabled={saving}
@@ -1546,11 +1632,21 @@ export function BatchLaunchForm({
                   </div>
                 </div>
                 <div className="grid gap-4 md:grid-cols-2">
+                  {effectiveDestinationMode === "ON_AD" ? (
+                    <div className="min-w-0 space-y-2">
+                      <p className="text-sm font-medium">{t("landingUrl")}</p>
+                      <p role="note" className="flex min-h-10 items-center rounded-md border border-dashed border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+                        {t("leadForm.noLandingUrl")}
+                      </p>
+                    </div>
+                  ) : null}
                   {(
-                    [
-                      ["landingUrl", "landingUrl"],
-                      ["urlTags", "urlTags"]
-                    ] as const
+                    (effectiveDestinationMode === "ON_AD"
+                      ? [["urlTags", "urlTags"]]
+                      : [
+                          ["landingUrl", "landingUrl"],
+                          ["urlTags", "urlTags"]
+                        ]) as readonly (readonly ["landingUrl" | "urlTags", "landingUrl" | "urlTags"])[]
                   ).map(([key, label]) => (
                     <Field key={key} label={t(label)} id={`launch-${key}`}>
                       <Input
@@ -1570,13 +1666,7 @@ export function BatchLaunchForm({
                       {[
                         ...new Set([
                           copy.callToAction,
-                          "SHOP_NOW",
-                          "LEARN_MORE",
-                          "SIGN_UP",
-                          "BOOK_NOW",
-                          "CONTACT_US",
-                          "GET_QUOTE",
-                          "DOWNLOAD"
+                          ...(effectiveDestinationMode === "ON_AD" ? leadFormCtas : websiteCtas)
                         ])
                       ].map((cta) => (
                         <option key={cta} value={cta}>

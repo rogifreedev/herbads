@@ -112,4 +112,33 @@ describe("batch launch readiness", () => {
     }
     expect(batchLaunchBlockerTargets.currency).toBe("launch-account");
   });
+
+  it("does not require a landing URL for Meta Instant Form (ON_AD) ads", () => {
+    const leadForm = { ...ready, destinationMode: "ON_AD" as const, leadFormId: "1234567890" };
+    expect(getBatchLaunchBlockers({ ...leadForm, copy: { ...ready.copy, landingUrl: "" } })).toEqual([]);
+    expect(getBatchLaunchBlockers({ ...leadForm, copy: { ...ready.copy, landingUrl: "not a url" } })).toEqual([]);
+  });
+
+  it.each([
+    [{ leadFormId: "" }],
+    [{ leadFormId: undefined }],
+    [{ leadFormId: "abc" }],
+    [{ leadFormId: "12 34" }],
+    [{ leadFormId: "1234567890", leadFormsLoading: true }]
+  ])("requires a valid, loaded lead form for ON_AD ads (%j)", (change) => {
+    expect(getBatchLaunchBlockers({ ...ready, destinationMode: "ON_AD", copy: { ...ready.copy, landingUrl: "" }, ...change }))
+      .toEqual(["leadForm"]);
+    expect(batchLaunchBlockerTargets.leadForm).toBe("launch-lead-form");
+  });
+
+  it("clears the lead form blocker once a numeric form ID is selected", () => {
+    expect(getBatchLaunchBlockers({ ...ready, destinationMode: "ON_AD", leadFormId: "998877665544",
+      leadFormsLoading: false, copy: { ...ready.copy, landingUrl: "" } })).toEqual([]);
+  });
+
+  it("keeps requiring a landing URL for WEBSITE ads and ignores lead forms", () => {
+    expect(getBatchLaunchBlockers({ ...ready, destinationMode: "WEBSITE", leadFormId: "" })).toEqual([]);
+    expect(getBatchLaunchBlockers({ ...ready, destinationMode: "WEBSITE", leadFormsLoading: true,
+      copy: { ...ready.copy, landingUrl: "" } })).toEqual(["landingUrl"]);
+  });
 });

@@ -158,7 +158,7 @@ type MetaVideo = {
 
 const ACCOUNT_FIELDS = "id,account_id,name,currency,timezone_name,account_status";
 const CAMPAIGN_FIELDS = "id,name,objective,status,effective_status,daily_budget,lifetime_budget,created_time,updated_time,start_time,stop_time,buying_type";
-const ADSET_FIELDS = "id,name,campaign_id,optimization_goal,billing_event,status,effective_status,targeting,promoted_object,bid_strategy,daily_budget,lifetime_budget,start_time,end_time,created_time,updated_time";
+const ADSET_FIELDS = "id,name,campaign_id,optimization_goal,billing_event,destination_type,status,effective_status,targeting,promoted_object,bid_strategy,daily_budget,lifetime_budget,start_time,end_time,created_time,updated_time";
 const AD_FIELDS = "id,name,campaign_id,adset_id,creative{id},status,effective_status,created_time,updated_time";
 const CREATIVE_FIELDS = "id,name,title,body,object_story_spec,asset_feed_spec,call_to_action_type,thumbnail_url,image_url,image_hash,video_id,object_url,url_tags,effective_object_story_id";
 const INSIGHTS_FIELDS = "date_start,date_stop,campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,impressions,reach,frequency,spend,clicks,inline_link_clicks,outbound_clicks,ctr,cpc,cpm,actions,action_values,video_thruplay_watched_actions";

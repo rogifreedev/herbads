@@ -9,7 +9,10 @@ const mocks = vi.hoisted(() => ({
   options: vi.fn(),
   leadForm: vi.fn(),
   rpc: vi.fn(),
-  catalog: vi.fn()
+  catalog: vi.fn(),
+  list: vi.fn(),
+  leadForms: vi.fn(),
+  validateLeadForm: vi.fn()
 }));
 let storedCurrency: string | null;
 let storedCampaignStatus: string;
@@ -23,15 +26,17 @@ let variantSource: BatchLaunchJobRow | null;
 let requestJob: BatchLaunchJobRow | null;
 vi.mock("@/lib/meta/batch-identities", () => ({ getLiveBatchIdentities: mocks.identities }));
 vi.mock("@/lib/meta/batch-catalogs", () => ({ validateLiveBatchProductExtension: mocks.catalog }));
+vi.mock("@/lib/meta/batch-lead-forms", () => ({ getLiveBatchLeadForms: mocks.leadForms, validateLiveBatchLeadForm: mocks.validateLeadForm }));
 vi.mock("@/lib/supabase/service-role", () => ({ createSupabaseServiceRoleClient: mocks.database }));
 vi.mock("@/lib/batch-launch-drive", () => ({ listBatchMedia: mocks.media }));
 vi.mock("@/lib/meta/batch-launch", async (original) => ({
   ...(await original<typeof import("@/lib/meta/batch-launch")>()),
   getLiveBatchLeadFormId: mocks.leadForm,
   getLiveBatchOptions: mocks.options,
+  metaLaunchList: mocks.list,
   metaLaunchRequest: mocks.meta
 }));
-import { createBatchLaunch, getBatchVariantDraft, saveLaunchPreset, mapLaunchJob, type BatchLaunchJobRow } from "@/lib/batch-launch";
+import { createBatchLaunch, getBatchLaunchLeadForms, getBatchVariantDraft, saveLaunchPreset, mapLaunchJob, type BatchLaunchJobRow } from "@/lib/batch-launch";
 import { campaign, feed, story, launchInput, template } from "./batch-launch-fixtures";
 import { BATCH_CAMPAIGN_FIELDS, BATCH_TEMPLATE_FIELDS, MetaLaunchError } from "@/lib/meta/batch-launch";
 
@@ -50,6 +55,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.insert.mockReset();
   mocks.catalog.mockReset().mockResolvedValue(undefined);
+  mocks.list.mockReset().mockResolvedValue([]);
+  mocks.leadForms.mockReset().mockResolvedValue({ forms: [], templateFormId: null });
+  mocks.validateLeadForm.mockReset().mockResolvedValue(undefined);
   mocks.existing.mockReset();
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-09-15T22:30:00Z"));
@@ -224,16 +232,115 @@ describe("batch creation defaults", () => {
     expect(mocks.insert).toHaveBeenCalledOnce();
   });
   it("inherits the lead form when the reference adset uses Meta Instant Forms", async () => {
-    storedTemplate = { ...template, destination_type: "ON_AD" };
+    storedTemplate = { ...template, destination_type: "ON_AD", optimization_goal: "LEAD_GENERATION", promoted_object: { page_id: "123" } } as unknown as typeof template;
+    useLeadCampaign();
 
     await createBatchLaunch("client", launchInput);
 
     expect(mocks.leadForm).toHaveBeenCalledWith(template.id);
+    expect(mocks.validateLeadForm).not.toHaveBeenCalled();
     expect(mocks.insert.mock.calls[0][0].payload).toMatchObject({
+      input: { destinationMode: "ON_AD", leadFormId: "123456" },
       adsetPayload: { destination_type: "ON_AD" },
       creativeDestination: { type: "ON_AD", leadFormId: "123456" }
     });
   });
+  it("hydrates a synced lead template without destination_type and keeps it on the Instant Form", async () => {
+    const synced: Record<string, unknown> = { ...template, optimization_goal: "LEAD_GENERATION", promoted_object: { page_id: "123" } };
+    delete synced.destination_type;
+    storedTemplate = synced as typeof template;
+    useLeadCampaign({ ...synced, status: "PAUSED" });
+
+    await createBatchLaunch("client", launchInput);
+
+    expect(mocks.meta).toHaveBeenCalledWith(`${template.id}?fields=${BATCH_TEMPLATE_FIELDS}`);
+    expect(mocks.leadForm).toHaveBeenCalledWith(template.id);
+    expect(mocks.insert.mock.calls[0][0].payload).toMatchObject({
+      input: { destinationMode: "ON_AD", leadFormId: "123456" },
+      adsetPayload: { destination_type: "ON_AD", optimization_goal: "LEAD_GENERATION" },
+      creativeDestination: { type: "ON_AD", leadFormId: "123456" }
+    });
+  });
+  it("converts a website template to an explicitly selected lead form without a landing URL", async () => {
+    useLeadCampaign();
+
+    await createBatchLaunch("client", {
+      ...launchInput, destinationMode: "ON_AD", leadFormId: " 777 ", copy: { ...launchInput.copy, landingUrl: "" }
+    });
+
+    expect(mocks.leadForm).not.toHaveBeenCalled();
+    expect(mocks.validateLeadForm).toHaveBeenCalledWith("act_111", "123", "777", { accountId: "account", templateId: template.id });
+    const payload = mocks.insert.mock.calls[0][0].payload;
+    expect(payload.adsetPayload).toMatchObject({
+      destination_type: "ON_AD", optimization_goal: "LEAD_GENERATION", promoted_object: { page_id: "123" }, status: "PAUSED"
+    });
+    expect(payload.creativeDestination).toEqual({ type: "ON_AD", leadFormId: "777" });
+    expect(payload.input).toMatchObject({ destinationMode: "ON_AD", leadFormId: "777" });
+    expect(payload.input.copy.landingUrl).toBe("");
+  });
+  it("never queues an explicit lead form that Meta does not confirm", async () => {
+    useLeadCampaign();
+    mocks.validateLeadForm.mockRejectedValue(new Error("Formular gehoert nicht zur Seite"));
+    await expect(createBatchLaunch("client", { ...launchInput, destinationMode: "ON_AD", leadFormId: "777" }))
+      .rejects.toThrow(/gehoert nicht zur Seite/);
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+  it("rejects a lead form destination in a non-lead campaign", async () => {
+    await expect(createBatchLaunch("client", { ...launchInput, destinationMode: "ON_AD", leadFormId: "777" }))
+      .rejects.toThrow(/OUTCOME_LEADS/);
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+  it.each([
+    [{ destinationMode: "MESSENGER" }, /Anzeigenziel/],
+    [{ leadFormId: "form-1" }, /Lead-Formular/]
+  ])("rejects malformed destination input %o before Drive work", async (override, message) => {
+    await expect(createBatchLaunch("client", { ...launchInput, ...(override as object) })).rejects.toThrow(message);
+    expect(mocks.media).not.toHaveBeenCalled();
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["an account pixel", [{ id: "888" }]],
+    ["no pixel", []]
+  ])("converts a lead template to a website destination with %s", async (_, pixels) => {
+    storedTemplate = { ...template, destination_type: "ON_AD", optimization_goal: "LEAD_GENERATION", promoted_object: { page_id: "123" } } as unknown as typeof template;
+    useLeadCampaign();
+    mocks.list.mockResolvedValue(pixels);
+
+    await createBatchLaunch("client", { ...launchInput, destinationMode: "WEBSITE", leadFormId: "777" });
+
+    const payload = mocks.insert.mock.calls[0][0].payload;
+    expect(mocks.leadForm).not.toHaveBeenCalled();
+    expect(mocks.validateLeadForm).not.toHaveBeenCalled();
+    expect(payload.creativeDestination).toEqual({ type: "WEBSITE" });
+    expect(payload.input.destinationMode).toBe("WEBSITE");
+    expect(payload.input.leadFormId).toBeUndefined();
+    expect(payload.adsetPayload.destination_type).toBe("WEBSITE");
+    if (pixels.length) {
+      expect(mocks.list).toHaveBeenCalledWith("act_111/adspixels?fields=id&limit=10");
+      expect(payload.adsetPayload).toMatchObject({
+        optimization_goal: "OFFSITE_CONVERSIONS", promoted_object: { pixel_id: "888", custom_event_type: "LEAD" }
+      });
+    } else {
+      expect(payload.adsetPayload.optimization_goal).toBe("LANDING_PAGE_VIEWS");
+      expect(payload.adsetPayload.promoted_object?.page_id).toBeUndefined();
+    }
+  });
+  it("preserves a legacy lead form destination in the retry draft", () => {
+    const row = previous("cancelled");
+    row.payload.creativeDestination = { type: "ON_AD", leadFormId: "555" };
+    expect(mapLaunchJob(row).retryDraft).toMatchObject({ destinationMode: "ON_AD", leadFormId: "555" });
+    row.payload.input = { ...launchInput, destinationMode: "WEBSITE" };
+    row.payload.creativeDestination = { type: "WEBSITE" };
+    expect(mapLaunchJob(row).retryDraft).toMatchObject({ destinationMode: "WEBSITE" });
+    expect(mapLaunchJob(row).retryDraft).not.toHaveProperty("leadFormId");
+  });
+  function useLeadCampaign(liveTemplate?: Record<string, unknown>) {
+    mocks.meta.mockImplementation(async (path: string) => {
+      if (path.startsWith(`${campaign.id}?`)) return { ...campaign, objective: "OUTCOME_LEADS", account_id: "111", daily_budget: "0", lifetime_budget: "0" };
+      if (path.startsWith(`${template.id}?`)) return liveTemplate ?? { ...template, status: "PAUSED" };
+      return { success: true };
+    });
+  }
   const previous = (status: BatchLaunchJobRow["status"]): BatchLaunchJobRow => ({
     id: status,
     client_id: "client",
@@ -475,6 +582,13 @@ describe("intentional batch variants", () => {
     expect(draft).not.toHaveProperty("state");
     expect(draft.template.raw.daily_budget).toBe("1500");
   });
+  it("keeps the lead form destination of the source in the variant draft", async () => {
+    variantSource!.payload.creativeDestination = { type: "ON_AD", leadFormId: "555" };
+    const draft = await getBatchVariantDraft("client", "folder", sourceId, requestId);
+    expect(draft).toMatchObject({ destinationMode: "ON_AD", leadFormId: "555" });
+    variantSource!.payload.input = { ...variantSource!.payload.input, destinationMode: "ON_AD", leadFormId: "666" };
+    expect(await getBatchVariantDraft("client", "folder", sourceId, requestId)).toMatchObject({ destinationMode: "ON_AD", leadFormId: "666" });
+  });
   it("creates a fresh paused Adset via the atomic version allocator and keeps edited copy", async () => {
     const snapshot = structuredClone(variantSource);
     const job = await createBatchLaunch("client", { ...input(), copy: { ...launchInput.copy, landingUrl: "https://example.com/new", descriptions: ["One", "Two"] } });
@@ -534,5 +648,17 @@ describe("intentional batch variants", () => {
     await expect(createBatchLaunch("client", { ...input(), accountId: "other" })).rejects.toThrow(/Werbekontos/);
     variantSource!.lease_token = requestId;
     await expect(createBatchLaunch("client", input())).rejects.toThrow(/abgeschlossene/);
+  });
+});
+
+describe("lead form discovery", () => {
+  it("validates the page and template before loading forms for the owned account", async () => {
+    const discovery = { forms: [{ id: "555", name: "Form", status: "ACTIVE", source: "page" as const }], templateFormId: "555" };
+    mocks.leadForms.mockResolvedValue(discovery);
+    expect(await getBatchLaunchLeadForms("client", "account", "123", template.id, true)).toEqual(discovery);
+    expect(mocks.leadForms).toHaveBeenCalledWith("act_111", "123", { accountId: "account", templateId: template.id, fresh: true });
+    await expect(getBatchLaunchLeadForms("client", "account", "")).rejects.toThrow(/Facebook-Seite/);
+    await expect(getBatchLaunchLeadForms("client", "account", "123", "abc")).rejects.toThrow(/Vorlagen-Adset/);
+    expect(mocks.leadForms).toHaveBeenCalledOnce();
   });
 });

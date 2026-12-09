@@ -5,13 +5,17 @@ import { canRestartBatch } from "@/lib/batch-launch-retry";
 import { isBatchUuid, originalBatchGroups } from "@/lib/batch-variants";
 import { getLiveBatchIdentities } from "@/lib/meta/batch-identities";
 import { getLiveBatchCatalogDiscovery, getLiveBatchProductSets, validateLiveBatchProductExtension } from "@/lib/meta/batch-catalogs";
+import { getLiveBatchLeadForms, validateLiveBatchLeadForm } from "@/lib/meta/batch-lead-forms";
 import { supportsProductExtension, validateProductExtension } from "@/lib/batch-product-extension";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/service-role";
 import { listBatchMedia } from "@/lib/batch-launch-drive";
 import {
   batchAdsetName,
   buildAdSetPayload,
+  detectTemplateDestinationMode,
   expandBatchDescriptionVariants,
+  findFallbackWebsiteConversion,
+  isLeadCampaignObjective,
   normalizeBatchCurrency,
   validateCopy,
   validateGroups,
@@ -26,6 +30,7 @@ import {
   getLiveBatchOptions,
   isMetaRateLimitError,
   mapBatchCampaign,
+  metaLaunchList,
   metaLaunchRequest
 } from "@/lib/meta/batch-launch";
 import type {
@@ -39,6 +44,8 @@ import type {
   BatchMediaFile,
   BatchCampaign,
   BatchAdGroup,
+  BatchDestinationMode,
+  BatchLeadFormDiscovery,
   BatchVariantDraft,
   BatchTemplate
 } from "@/lib/batch-launch-types";
@@ -78,6 +85,16 @@ export type BatchLaunchJobRow = {
   retry_count?: number;
 };
 
+function savedDestination(payload: BatchLaunchPayload): Pick<BatchLaunchInput, "destinationMode" | "leadFormId"> {
+  const onAd = payload.creativeDestination?.type === "ON_AD" ? payload.creativeDestination : undefined;
+  const destinationMode = payload.input.destinationMode ?? (onAd ? "ON_AD" : undefined);
+  const leadFormId = payload.input.leadFormId ?? onAd?.leadFormId;
+  return {
+    ...(destinationMode ? { destinationMode } : {}),
+    ...(destinationMode !== "WEBSITE" && leadFormId ? { leadFormId } : {})
+  };
+}
+
 export function mapLaunchJob(row: BatchLaunchJobRow): BatchLaunchJob {
   return {
     variantNumber: row.variant_number ?? 1,
@@ -88,6 +105,7 @@ export function mapLaunchJob(row: BatchLaunchJobRow): BatchLaunchJob {
           retryDraft: {
             aiDisclosure: row.payload.input.aiDisclosure,
             productExtension: row.payload.input.productExtension,
+            ...savedDestination(row.payload),
             campaignId: row.payload.input.campaignId,
             templateId: row.payload.input.templateId,
             settings: row.payload.input.settings,
@@ -458,9 +476,40 @@ export async function getBatchLaunchCatalogs(clientId: string, accountId: string
     : getLiveBatchCatalogDiscovery(account.meta_account_id, fresh);
 }
 
+export async function getBatchLaunchLeadForms(
+  clientId: string,
+  accountId: string,
+  pageId: string,
+  templateId?: string,
+  fresh = false
+): Promise<BatchLeadFormDiscovery> {
+  const account = await launchAccount(clientId, accountId);
+  if (!pageId || !/^\d+$/.test(pageId)) throw new Error("Bitte zuerst eine Facebook-Seite auswaehlen.");
+  if (templateId && !/^\d+$/.test(templateId)) throw new Error("Ungueltiges Vorlagen-Adset.");
+  return getLiveBatchLeadForms(account.meta_account_id, pageId, { accountId: account.id, templateId, fresh });
+}
+
+async function resolveWebsiteConversion(metaAccountId: string, templates: readonly BatchTemplate[]) {
+  const fallback = findFallbackWebsiteConversion(templates);
+  if (fallback || !process.env.META_SYSTEM_USER_ACCESS_TOKEN?.trim()) return fallback;
+  try {
+    // Best effort only: without a pixel the adset falls back to landing page views.
+    const pixels = await metaLaunchList<{ id?: string }>(`${metaAccountId}/adspixels?fields=id&limit=10`);
+    const pixel = pixels.find((item) => typeof item?.id === "string" && /^\d+$/.test(item.id));
+    return pixel?.id ? { pixelId: pixel.id, customEventType: "LEAD" } : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function createBatchLaunch(clientId: string, input: BatchLaunchInput) {
   if (!input || !/^\d+$/.test(input.campaignId) || !/^\d+$/.test(input.templateId))
     throw new Error("Kampagne oder Vorlagen-Adset fehlt.");
+  if (input.destinationMode !== undefined && input.destinationMode !== "WEBSITE" && input.destinationMode !== "ON_AD")
+    throw new Error("Ungueltiges Anzeigenziel.");
+  if (input.leadFormId !== undefined && input.leadFormId !== null && input.leadFormId !== "" &&
+      (typeof input.leadFormId !== "string" || !/^\d+$/.test(input.leadFormId.trim())))
+    throw new Error("Ungueltiges Meta Lead-Formular.");
   validateProductExtension(input.productExtension);
   validateAiDisclosure(input.aiDisclosure);
   let variantSource: BatchLaunchJobRow | undefined;
@@ -483,9 +532,6 @@ export async function createBatchLaunch(clientId: string, input: BatchLaunchInpu
   const account = await resolveLaunchCurrency(await launchAccount(clientId, input.accountId));
   const folder = await launchFolder(clientId, input.folderId);
   input = { ...input, name: batchAdsetName(folder.name) };
-  validateCopy(input.copy);
-  input = { ...input, copy: normalizeBatchCopy(input.copy) };
-  const media = await listBatchMedia(input.folderId, clientId);
   const metaId = account.meta_account_id.replace(/^act_/, "");
   const stored = await storedBatchOptions(account.id);
   let campaign = stored.campaigns.find((item) => item.id === input.campaignId);
@@ -523,19 +569,41 @@ export async function createBatchLaunch(clientId: string, input: BatchLaunchInpu
   };
   if (campaign.status !== "ACTIVE")
     throw new Error("Die Kampagne ist nicht mehr aktiv. Bitte eine aktive Kampagne auswaehlen.");
+  const templateDestinationMode = detectTemplateDestinationMode(template);
+  const destinationMode: BatchDestinationMode = input.destinationMode ?? templateDestinationMode;
+  // Lead-form launches have no website URL, so copy is validated against the resolved destination.
+  validateCopy(input.copy, destinationMode);
+  input = { ...input, copy: normalizeBatchCopy(input.copy) };
+  if (destinationMode === "ON_AD" && !isLeadCampaignObjective(campaign.objective))
+    throw new Error("Meta Lead-Formulare werden nur in Lead-Kampagnen (OUTCOME_LEADS) unterstuetzt.");
+  const websiteConversion = destinationMode === "WEBSITE" && templateDestinationMode === "ON_AD"
+    ? await resolveWebsiteConversion(account.meta_account_id, stored.templates) : null;
+  const media = await listBatchMedia(input.folderId, clientId);
   const files = validateGroups(input.groups, media.files);
   const sourceGroups = structuredClone(input.groups);
   input = { ...input, groups: expandBatchDescriptionVariants(input.groups, input.copy) };
   validateLaunchActivation(input.activate, campaign, input.activationBudget);
-  const adsetPayload = buildAdSetPayload(input.name, campaign, template, input.settings, account.currency);
+  const adsetPayload = buildAdSetPayload(input.name, campaign, template, input.settings, account.currency,
+    { destinationMode, pageId: input.copy.pageId, websiteConversion });
   if (input.productExtension && !supportsProductExtension(campaign.objective, adsetPayload.destination_type))
     throw new Error("Katalogartikel benoetigen eine Sales- oder Traffic-Kampagne mit Website-Ziel.");
   await validateLiveBatchProductExtension(account.meta_account_id, input.productExtension);
-  const creativeDestination =
-    adsetPayload.destination_type === "ON_AD"
-      ? { type: "ON_AD" as const, leadFormId: variantSource?.state.adsetId === input.templateId && variantSource.payload.creativeDestination?.type === "ON_AD"
-          ? variantSource.payload.creativeDestination.leadFormId : await getLiveBatchLeadFormId(selectedTemplate.id) }
-      : { type: "WEBSITE" as const };
+  let creativeDestination: NonNullable<BatchLaunchPayload["creativeDestination"]>;
+  if (adsetPayload.destination_type === "ON_AD") {
+    const explicitFormId = input.leadFormId?.trim() || undefined;
+    const leadFormId = explicitFormId ??
+      (variantSource?.state.adsetId === input.templateId && variantSource.payload.creativeDestination?.type === "ON_AD"
+        ? variantSource.payload.creativeDestination.leadFormId : await getLiveBatchLeadFormId(selectedTemplate.id));
+    if (typeof leadFormId !== "string" || !/^\d+$/.test(leadFormId)) throw new Error("Ungueltiges Meta Lead-Formular.");
+    if (explicitFormId && process.env.META_SYSTEM_USER_ACCESS_TOKEN?.trim())
+      await validateLiveBatchLeadForm(account.meta_account_id, input.copy.pageId, leadFormId,
+        { accountId: account.id, templateId: selectedTemplate.id });
+    input = { ...input, destinationMode: "ON_AD", leadFormId };
+    creativeDestination = { type: "ON_AD", leadFormId };
+  } else {
+    input = { ...input, destinationMode: "WEBSITE", leadFormId: undefined };
+    creativeDestination = { type: "WEBSITE" };
+  }
   const payload: BatchLaunchPayload = {
     sourceGroups,
     input,
@@ -606,7 +674,9 @@ export async function getBatchLaunchJob(clientId: string, jobId: string) {
 function completeBatchTemplate(raw?: Record<string, unknown>) {
   return Boolean(raw && typeof raw.optimization_goal === "string" && raw.optimization_goal.trim() &&
     typeof raw.billing_event === "string" && raw.billing_event.trim() &&
-    raw.targeting && typeof raw.targeting === "object" && !Array.isArray(raw.targeting) && Object.keys(raw.targeting).length);
+    raw.targeting && typeof raw.targeting === "object" && !Array.isArray(raw.targeting) && Object.keys(raw.targeting).length &&
+    // Synced adsets often lack destination_type; without it a lead-form template would silently become WEBSITE.
+    typeof raw.destination_type === "string" && raw.destination_type.trim());
 }
 
 function assertVariantSource(row: BatchLaunchJobRow, folderId: string, accountId = row.ad_account_id) {
@@ -647,6 +717,7 @@ export async function getBatchVariantDraft(clientId: string, folderId: string, s
     settings: source.payload.input.settings, copy: normalizeBatchCopy(source.payload.input.copy),
     productExtension: source.payload.input.productExtension,
     aiDisclosure: source.payload.input.aiDisclosure,
+    ...savedDestination(source.payload),
     groups: source.payload.sourceGroups ?? originalBatchGroups(source.payload.input.groups, Boolean(source.payload.descriptionVariantsExpanded)),
     files: source.payload.files
   };

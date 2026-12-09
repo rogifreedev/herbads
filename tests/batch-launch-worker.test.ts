@@ -852,3 +852,103 @@ describe("resumable paused batch worker", () => {
     expect(row.state.ads).toEqual({});
   });
 });
+
+describe("Meta lead form (ON_AD) batches", () => {
+  const leadCampaign = { ...campaign, objective: "OUTCOME_LEADS" };
+  const storySpec = (formId?: string) => ({
+    id: "200",
+    object_story_spec: { page_id: "123", link_data: { call_to_action: { type: "SIGN_UP", value: formId ? { lead_gen_form_id: formId } : {} } } }
+  });
+  const assetFeedSpec = (formId: string) => ({
+    id: "200",
+    object_story_spec: { page_id: "123" },
+    asset_feed_spec: { call_to_actions: [{ type: "SIGN_UP", value: { lead_gen_form_id: formId } }] }
+  });
+  let readback: Record<string, unknown>;
+  beforeEach(() => {
+    row.meta_campaign_id = leadCampaign.id;
+    row.payload.campaign = leadCampaign;
+    row.payload.adsetPayload = {
+      ...row.payload.adsetPayload,
+      destination_type: "ON_AD",
+      optimization_goal: "LEAD_GENERATION",
+      promoted_object: { page_id: "123" }
+    };
+    row.payload.creativeDestination = { type: "ON_AD", leadFormId: "555" };
+    row.payload.input.destinationMode = "ON_AD";
+    row.payload.input.leadFormId = "555";
+    readback = storySpec("555");
+    const baseRequest = mocks.request.getMockImplementation()!;
+    mocks.request.mockImplementation(async (path: string, values?: Record<string, unknown>) => {
+      if (path === "200?fields=id,object_story_spec,asset_feed_spec") return readback;
+      if (path.startsWith(`${campaign.id}?fields=`)) return { ...leadCampaign, account_id: "111" };
+      if (path.startsWith(`${template.id}?fields=`)) return template;
+      return baseRequest(path, values);
+    });
+  });
+  const adCreations = () => mocks.request.mock.calls.filter(([path]) => String(path).endsWith("/ads"));
+
+  it.each([["object_story_spec", () => storySpec("555")], ["asset_feed_spec", () => assetFeedSpec("555")]])(
+    "creates the ad only after Meta confirms the form in %s",
+    async (_, spec) => {
+      readback = spec();
+      for (let i = 0; i < 8; i++) await processBatchLaunch("client", "job");
+      expect(row.status).toBe("completed");
+      expect(row.state.ads["ad-1"]).toMatchObject({ creativeId: "200", adId: "300", leadFormVerified: true });
+      expect(mocks.request).toHaveBeenCalledWith("200?fields=id,object_story_spec,asset_feed_spec");
+      const readIndex = mocks.request.mock.calls.findIndex(([path]) => path === "200?fields=id,object_story_spec,asset_feed_spec");
+      const adIndex = mocks.request.mock.calls.findIndex(([path]) => String(path).endsWith("/ads"));
+      expect(readIndex).toBeLessThan(adIndex);
+    }
+  );
+
+  it.each([["missing", () => storySpec()], ["mismatched", () => storySpec("999")]])(
+    "blocks ad creation when the confirmed form is %s",
+    async (_, spec) => {
+      readback = spec();
+      for (let i = 0; i < 4; i++) await processBatchLaunch("client", "job");
+      expect(row.status).toBe("failed");
+      expect(row.error).toMatch(/Lead-Formular fuer das Creative nicht bestaetigt/);
+      expect(row.state.ads["ad-1"]).toEqual({ creativeId: "200" });
+      expect(row.state.inFlight).toBeUndefined();
+      expect(adCreations()).toHaveLength(0);
+    }
+  );
+
+  it("rejects a lead form adset in a non-lead campaign before validation writes", async () => {
+    row.state.validated = false;
+    mocks.request.mockImplementation(async (path: string) =>
+      path.startsWith(`${campaign.id}?`) ? { ...campaign, account_id: "111" } : path.startsWith(`${template.id}?`) ? template : { success: true });
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe("failed");
+    expect(row.error).toMatch(/OUTCOME_LEADS/);
+    expect(mocks.request.mock.calls.some(([path]) => String(path).endsWith("/adsets"))).toBe(false);
+  });
+
+  it("rejects a lead form adset without a valid form ID", async () => {
+    row.state.validated = false;
+    row.payload.creativeDestination = { type: "WEBSITE" };
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe("failed");
+    expect(row.error).toMatch(/gueltige Meta Lead-Formular-ID/);
+    expect(mocks.request.mock.calls.some(([path]) => String(path).endsWith("/adsets"))).toBe(false);
+  });
+
+  it("rejects a lead form adset whose page does not match the creative page", async () => {
+    row.state.validated = false;
+    row.payload.adsetPayload.promoted_object = { page_id: "999" };
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe("failed");
+    expect(row.error).toMatch(/Lead-Formular-Adset ist unvollstaendig/);
+  });
+
+  it("validates a complete lead form adset with Meta", async () => {
+    row.state.validated = false;
+    await processBatchLaunch("client", "job");
+    expect(row.error).toBeNull();
+    expect(row.state.validated).toBe(true);
+    expect(mocks.request).toHaveBeenCalledWith("act_111/adsets", expect.objectContaining({
+      destination_type: "ON_AD", optimization_goal: "LEAD_GENERATION", execution_options: ["validate_only"]
+    }));
+  });
+});
