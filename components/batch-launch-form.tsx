@@ -467,12 +467,16 @@ export function BatchLaunchForm({
 
   const account = context?.accounts.find((item) => item.id === context.accountId);
   const campaign = context?.campaigns.find((item) => item.id === campaignId && item.status === "ACTIVE");
+  const activeLeadCampaigns = (context?.campaigns ?? []).filter(
+    (item) => item.status === "ACTIVE" && isLeadCampaignObjective(item.objective)
+  );
   const templateGeo = adsetGeography(template?.raw.targeting);
   const inheritedLocations = sameCountrySelection(templateGeo.countries, countries) ? templateGeo.locations : [];
   const campaignBudget = Boolean(campaign?.dailyBudget || campaign?.lifetimeBudget);
   const isLeadCampaign = isLeadCampaignObjective(campaign?.objective);
   const templateMode: BatchDestinationMode = detectTemplateDestinationMode(template?.raw);
-  const effectiveDestinationMode: BatchDestinationMode = isLeadCampaign ? (destinationOverride ?? templateMode) : "WEBSITE";
+  const effectiveDestinationMode: BatchDestinationMode =
+    destinationOverride ?? (isLeadCampaign ? templateMode : "WEBSITE");
   const websiteConversion = findFallbackWebsiteConversion(context?.templates ?? []);
   const catalogSupported =
     effectiveDestinationMode === "WEBSITE" &&
@@ -549,6 +553,7 @@ export function BatchLaunchForm({
     productExtensionReady: catalogReady,
     productExtensionSupported: catalogSupported,
     destinationMode: effectiveDestinationMode,
+    isLeadCampaign,
     leadFormId,
     leadFormsLoading: effectiveDestinationMode === "ON_AD" && leadFormsLoading
   });
@@ -569,16 +574,27 @@ export function BatchLaunchForm({
       applyLeadFormDefaults();
   }
 
-  function changeDestinationMode(next: BatchDestinationMode) {
+  function changeDestinationMode(next: BatchDestinationMode, scrollToLeadForm = false) {
     setDestinationOverride(next);
     if (next === "ON_AD") {
       applyLeadFormDefaults();
+      if (!campaignId && activeLeadCampaigns.length === 1) {
+        setCampaignId(activeLeadCampaigns[0].id);
+      }
+      if (scrollToLeadForm && typeof document !== "undefined") {
+        document.getElementById("launch-lead-form")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
       return;
     }
     const landingUrl = copy.landingUrl.trim().toLowerCase();
     // fb.me links come from Instant Form ads and must not become the website destination.
     if (landingUrl.startsWith("https://fb.me") || landingUrl.startsWith("http://fb.me"))
       setCopy((current) => ({ ...current, landingUrl: "" }));
+  }
+
+  function selectLeadCampaign(nextCampaignId: string) {
+    setCampaignId(nextCampaignId);
+    if (context?.campaigns.find((item) => item.id === nextCampaignId)?.status !== "ACTIVE") setActivate(false);
   }
 
   function selectIdentity(key: "pageId" | "instagramId", value: string) {
@@ -607,10 +623,18 @@ export function BatchLaunchForm({
       setError(t("blockers.currency"));
       return;
     }
-    setTemplateId(id);
-    resetDestination(nextCampaignId, id);
-    loadTemplateCopy(id, replaceSettings || !copyEdits.current);
     const selected = context?.templates.find((item) => item.id === id);
+    let resolvedCampaignId = nextCampaignId;
+    if (!resolvedCampaignId && selected?.campaignId) {
+      const parentActive = context?.campaigns.find((item) => item.id === selected.campaignId && item.status === "ACTIVE");
+      if (parentActive) {
+        resolvedCampaignId = parentActive.id;
+        setCampaignId(parentActive.id);
+      }
+    }
+    setTemplateId(id);
+    resetDestination(resolvedCampaignId, id);
+    loadTemplateCopy(id, replaceSettings || !copyEdits.current);
     if (!presetId || replaceSettings) {
       const defaults = settingsFromAdset(selected, currency);
       setDailyBudget(defaults.dailyBudget);
@@ -1464,12 +1488,16 @@ export function BatchLaunchForm({
                 accountId={optionsAccountId}
                 pageId={copy.pageId}
                 templateId={templateId}
+                campaign={campaign}
+                activeLeadCampaigns={activeLeadCampaigns}
                 isLeadCampaign={isLeadCampaign}
+                hasTemplate={Boolean(template)}
                 templateMode={templateMode}
                 destinationMode={effectiveDestinationMode}
                 leadFormId={leadFormId}
                 websiteConversion={websiteConversion}
                 disabled={saving}
+                onSelectLeadCampaign={selectLeadCampaign}
                 onDestinationModeChange={changeDestinationMode}
                 onLeadFormChange={setLeadFormId}
                 onLoadingChange={setLeadFormsLoading}
@@ -1542,7 +1570,10 @@ export function BatchLaunchForm({
                         setCopySourceId(event.target.value);
                         setSuggestionId("");
                         const source = copySources.find((item) => item.id === event.target.value);
-                        if (source) setCopy(copyFields(source.copy));
+                        if (source) {
+                          setCopy(copyFields(source.copy));
+                          if (source.leadFormId) setLeadFormId((current) => current || source.leadFormId!);
+                        }
                       }}
                     >
                       <option value="">{t("ownCopy")}</option>
@@ -1634,28 +1665,48 @@ export function BatchLaunchForm({
                 <div className="grid gap-4 md:grid-cols-2">
                   {effectiveDestinationMode === "ON_AD" ? (
                     <div className="min-w-0 space-y-2">
-                      <p className="text-sm font-medium">{t("landingUrl")}</p>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-medium">{t("landingUrl")}</p>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => changeDestinationMode("WEBSITE")}
+                          className="text-xs font-medium text-primary underline underline-offset-2 hover:text-primary/80 disabled:opacity-50"
+                        >
+                          {t("leadForm.switchToWebsite")}
+                        </button>
+                      </div>
                       <p role="note" className="flex min-h-10 items-center rounded-md border border-dashed border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
                         {t("leadForm.noLandingUrl")}
                       </p>
                     </div>
-                  ) : null}
-                  {(
-                    (effectiveDestinationMode === "ON_AD"
-                      ? [["urlTags", "urlTags"]]
-                      : [
-                          ["landingUrl", "landingUrl"],
-                          ["urlTags", "urlTags"]
-                        ]) as readonly (readonly ["landingUrl" | "urlTags", "landingUrl" | "urlTags"])[]
-                  ).map(([key, label]) => (
-                    <Field key={key} label={t(label)} id={`launch-${key}`}>
+                  ) : (
+                    <div className="min-w-0 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <Label htmlFor="launch-landingUrl">{t("landingUrl")}</Label>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => changeDestinationMode("ON_AD", true)}
+                          className="text-xs font-medium text-primary underline underline-offset-2 hover:text-primary/80 disabled:opacity-50"
+                        >
+                          {t("leadForm.switchToOnAd")}
+                        </button>
+                      </div>
                       <Input
-                        id={`launch-${key}`}
-                        value={copy[key]}
-                        onChange={(event) => editCopy({ ...copy, [key]: event.target.value })}
+                        id="launch-landingUrl"
+                        value={copy.landingUrl}
+                        onChange={(event) => editCopy({ ...copy, landingUrl: event.target.value })}
                       />
-                    </Field>
-                  ))}
+                    </div>
+                  )}
+                  <Field label={t("urlTags")} id="launch-urlTags">
+                    <Input
+                      id="launch-urlTags"
+                      value={copy.urlTags}
+                      onChange={(event) => editCopy({ ...copy, urlTags: event.target.value })}
+                    />
+                  </Field>
                   <Field label={t("cta")} id="launch-cta">
                     <select
                       id="launch-cta"

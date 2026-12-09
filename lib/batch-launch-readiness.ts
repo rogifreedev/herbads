@@ -25,6 +25,7 @@ export const batchLaunchBlockerTargets = {
   identitiesLoading: "launch-identities",
   identitiesError: "launch-identities",
   landingUrl: "launch-landingUrl",
+  leadCampaign: "launch-campaign",
   leadForm: "launch-lead-form",
   budget: "launch-budget"
 } as const;
@@ -53,6 +54,7 @@ type Readiness = {
   identitiesLoading?: boolean;
   identitiesError?: string;
   destinationMode?: BatchDestinationMode;
+  isLeadCampaign?: boolean;
   leadFormId?: string;
   leadFormsLoading?: boolean;
 };
@@ -91,6 +93,7 @@ export function getBatchLaunchBlockers(value: Readiness) {
     reasons.push("instagram");
   if (value.destinationMode === "ON_AD") {
     // Instant Form ads keep users inside Meta, so no landing URL is required.
+    if (value.hasActiveCampaign && value.isLeadCampaign === false) reasons.push("leadCampaign");
     if (!/^\d+$/.test(value.leadFormId ?? "") || value.leadFormsLoading) reasons.push("leadForm");
   } else {
     try {

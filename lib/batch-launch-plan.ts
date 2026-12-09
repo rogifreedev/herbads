@@ -24,7 +24,8 @@ const META_ID = /^\d+$/;
 const LEAD_FORM_PLACEHOLDER_LINK = "https://fb.me/";
 
 export function isLeadCampaignObjective(objective: unknown): boolean {
-  return String(objective ?? "").trim().toUpperCase() === "OUTCOME_LEADS";
+  const normalized = String(objective ?? "").trim().toUpperCase();
+  return normalized === "OUTCOME_LEADS" || normalized === "LEAD_GENERATION";
 }
 
 export function detectTemplateDestinationMode(template?: Record<string, unknown> | null): BatchDestinationMode {
@@ -393,7 +394,11 @@ export function buildAdSetPayload(
   validatePreset(settings);
   if (typeof name !== "string" || !name.trim() || name.length > 200)
     throw new Error("Adset-Name fehlt oder ist zu lang.");
-  if (!["OUTCOME_SALES", "OUTCOME_TRAFFIC", "OUTCOME_LEADS", "CONVERSIONS", "LINK_CLICKS"].includes(campaign.objective))
+  if (
+    !["OUTCOME_SALES", "OUTCOME_TRAFFIC", "OUTCOME_LEADS", "LEAD_GENERATION", "CONVERSIONS", "LINK_CLICKS"].includes(
+      campaign.objective
+    )
+  )
     throw new Error("Diese Kampagne unterstuetzt keine Website-Batch-Anzeigen.");
   const promoted = template.promoted_object as Record<string, unknown> | undefined;
   if (promoted?.product_set_id || promoted?.product_catalog_id || promoted?.application_id)

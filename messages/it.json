@@ -72,6 +72,11 @@
       "selectedSummary": "Instant Form attivo · Nessun URL di destinazione richiesto",
       "selectedId": "ID modulo {id}",
       "noLandingUrl": "Instant Form Meta – non è necessario alcun URL di destinazione",
+      "switchToOnAd": "Passa a modulo lead Meta",
+      "switchToWebsite": "Passa a landing page",
+      "leadCampaignRequired": "I moduli lead Meta richiedono una campagna Lead (OUTCOME_LEADS). Attualmente selezionata: «{campaign}».",
+      "leadCampaignMissing": "I moduli lead Meta richiedono una campagna Lead attiva (OUTCOME_LEADS). Selezionala sopra o qui.",
+      "switchToLeadCampaign": "Seleziona una campagna Lead attiva…",
       "destination": "Destinazione",
       "destinationOnAd": "Instant Form Meta (ON_AD)",
       "destinationWebsite": "Sito web"
@@ -142,6 +147,7 @@
       "identitiesError": "Impossibile caricare la selezione Facebook e Instagram. Aggiorna la selezione.",
       "landingUrl": "Inserisci un URL di destinazione completo con https:// o http://.",
       "budget": "Inserisci un budget giornaliero valido maggiore di 0 nella valuta dell'account.",
+      "leadCampaign": "Per i moduli lead Meta seleziona in alto una campagna Lead attiva (OUTCOME_LEADS).",
       "leadForm": "Seleziona un modulo per inserzioni Meta (Instant Form) valido per la pagina Facebook scelta."
     },
     "uploadOverview": "Tutti i caricamenti", "pausing": "Arresto in corso", "cancelling": "Annullamento in corso",

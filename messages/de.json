@@ -72,6 +72,11 @@
       "selectedSummary": "Instant Form aktiv · Keine Landing-URL erforderlich",
       "selectedId": "Formular-ID {id}",
       "noLandingUrl": "Meta Instant Form – es wird keine Landing-URL benötigt",
+      "switchToOnAd": "Auf Meta Lead-Formular umschalten",
+      "switchToWebsite": "Auf Landingpage umschalten",
+      "leadCampaignRequired": "Meta Lead-Formulare erfordern eine Lead-Kampagne (OUTCOME_LEADS). Aktuell gewählt: „{campaign}“.",
+      "leadCampaignMissing": "Meta Lead-Formulare erfordern eine aktive Lead-Kampagne (OUTCOME_LEADS). Bitte oben oder hier auswählen.",
+      "switchToLeadCampaign": "Aktive Lead-Kampagne wählen…",
       "destination": "Ziel",
       "destinationOnAd": "Meta Instant Form (ON_AD)",
       "destinationWebsite": "Website"
@@ -142,6 +147,7 @@
       "identitiesError": "Die Facebook- und Instagram-Auswahl konnte nicht geladen werden. Bitte aktualisieren.",
       "landingUrl": "Eine vollständige Ziel-URL mit https:// oder http:// eingeben.",
       "budget": "Ein gültiges Tagesbudget größer als 0 in der Kontowährung eingeben.",
+      "leadCampaign": "Für Meta Lead-Formulare oben eine aktive Lead-Kampagne (OUTCOME_LEADS) auswählen.",
       "leadForm": "Ein gültiges Meta Lead-Formular (Instant Form) für die gewählte Facebook-Seite auswählen."
     },
     "uploadOverview": "Alle Uploads", "pausing": "Wird angehalten", "cancelling": "Wird abgebrochen",

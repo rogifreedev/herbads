@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import type { BatchDestinationMode, BatchLeadFormDiscovery } from "@/lib/batch-launch-types";
+import type { BatchCampaign, BatchDestinationMode, BatchLeadFormDiscovery } from "@/lib/batch-launch-types";
 
 type FormsState = { key: string; data?: BatchLeadFormDiscovery; error?: string };
 
@@ -16,12 +16,16 @@ type BatchLeadFormFieldsProps = {
   accountId: string;
   pageId: string;
   templateId: string;
+  campaign?: BatchCampaign;
+  activeLeadCampaigns: BatchCampaign[];
   isLeadCampaign: boolean;
+  hasTemplate: boolean;
   templateMode: BatchDestinationMode;
   destinationMode: BatchDestinationMode;
   leadFormId: string;
   websiteConversion: { pixelId: string; customEventType: string } | null;
   disabled?: boolean;
+  onSelectLeadCampaign: (campaignId: string) => void;
   onDestinationModeChange: (mode: BatchDestinationMode) => void;
   onLeadFormChange: (leadFormId: string) => void;
   onLoadingChange: (loading: boolean) => void;
@@ -37,12 +41,16 @@ export function BatchLeadFormFields({
   accountId,
   pageId,
   templateId,
+  campaign,
+  activeLeadCampaigns,
   isLeadCampaign,
+  hasTemplate,
   templateMode,
   destinationMode,
   leadFormId,
   websiteConversion,
   disabled = false,
+  onSelectLeadCampaign,
   onDestinationModeChange,
   onLeadFormChange,
   onLoadingChange
@@ -52,7 +60,7 @@ export function BatchLeadFormFields({
   const [revision, setRevision] = useState(0);
   // The latest selection is read from async callbacks without refetching on every change.
   const leadFormRef = useRef(leadFormId);
-  const active = isLeadCampaign && destinationMode === "ON_AD" && Boolean(accountId && pageId);
+  const active = destinationMode === "ON_AD" && Boolean(accountId && pageId);
   const requestKey = `${accountId}:${pageId}:${templateId}:${revision}`;
   const current = active && formsState?.key === requestKey ? formsState : undefined;
   const loading = active && !current;
@@ -108,8 +116,6 @@ export function BatchLeadFormFields({
     return () => controller.abort();
   }, [active, endpoint, accountId, pageId, templateId, revision, requestKey, onLeadFormChange, t]);
 
-  if (!isLeadCampaign) return null;
-
   function statusLabel(status: string) {
     return (knownStatuses as readonly string[]).includes(status)
       ? t(`status.${status as (typeof knownStatuses)[number]}`)
@@ -120,14 +126,15 @@ export function BatchLeadFormFields({
     { value: "ON_AD", title: t("onAd"), hint: t("onAdHint"), Icon: FileText },
     { value: "WEBSITE", title: t("website"), hint: t("websiteHint"), Icon: ExternalLink }
   ] as const;
-  const conversionNote =
-    templateMode === "WEBSITE" && destinationMode === "ON_AD"
+  const conversionNote = hasTemplate
+    ? templateMode === "WEBSITE" && destinationMode === "ON_AD"
       ? t("convertToOnAd")
       : templateMode === "ON_AD" && destinationMode === "WEBSITE"
         ? websiteConversion
           ? t("convertToWebsitePixel", { pixelId: websiteConversion.pixelId })
           : t("convertToWebsiteLpv")
-        : null;
+        : null
+    : null;
 
   return (
     <section id="launch-lead-form" tabIndex={-1} className="space-y-4 border-b border-border pb-6">
@@ -176,6 +183,33 @@ export function BatchLeadFormFields({
           <Info className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{conversionNote}</span>
         </p>
+      ) : null}
+      {destinationMode === "ON_AD" && !isLeadCampaign ? (
+        <Alert variant="warning">
+          <AlertDescription className="space-y-2">
+            <p>{campaign ? t("leadCampaignRequired", { campaign: campaign.name }) : t("leadCampaignMissing")}</p>
+            {activeLeadCampaigns.length ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label={t("switchToLeadCampaign")}
+                  className={`${selectClass} max-w-md`}
+                  value=""
+                  disabled={disabled}
+                  onChange={(event) => {
+                    if (event.target.value) onSelectLeadCampaign(event.target.value);
+                  }}
+                >
+                  <option value="">{t("switchToLeadCampaign")}</option>
+                  {activeLeadCampaigns.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
+          </AlertDescription>
+        </Alert>
       ) : null}
       {destinationMode === "ON_AD" ? (
         !pageId ? (

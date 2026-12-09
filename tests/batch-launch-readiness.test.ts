@@ -136,6 +136,19 @@ describe("batch launch readiness", () => {
       leadFormsLoading: false, copy: { ...ready.copy, landingUrl: "" } })).toEqual([]);
   });
 
+  it("requires a lead campaign when ON_AD is selected with an active non-lead campaign", () => {
+    expect(
+      getBatchLaunchBlockers({
+        ...ready,
+        destinationMode: "ON_AD",
+        isLeadCampaign: false,
+        leadFormId: "1234567890",
+        copy: { ...ready.copy, landingUrl: "" }
+      })
+    ).toEqual(["leadCampaign"]);
+    expect(batchLaunchBlockerTargets.leadCampaign).toBe("launch-campaign");
+  });
+
   it("keeps requiring a landing URL for WEBSITE ads and ignores lead forms", () => {
     expect(getBatchLaunchBlockers({ ...ready, destinationMode: "WEBSITE", leadFormId: "" })).toEqual([]);
     expect(getBatchLaunchBlockers({ ...ready, destinationMode: "WEBSITE", leadFormsLoading: true,
