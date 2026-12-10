@@ -22,6 +22,7 @@ export const CACHE_TAGS = {
 export const META_DATA_CACHE_TAGS = [
   CACHE_TAGS.metrics,
   CACHE_TAGS.creatives,
+  CACHE_TAGS.batches,
   CACHE_TAGS.creativeAngles,
   CACHE_TAGS.adIdeas,
   CACHE_TAGS.iterations,

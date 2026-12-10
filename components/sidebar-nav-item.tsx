@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { ChevronDown } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -17,6 +17,20 @@ import type { NavItem } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { resolveClientHref } from "@/lib/routes";
 
+// Hover/focus prefetch keeps navigation instant without eagerly prefetching every sidebar route on load.
+const MAX_PREFETCHED_HREFS = 50;
+const prefetchedHrefs = new Set<string>();
+
+function shouldPrefetch(href: string) {
+  if (prefetchedHrefs.has(href)) return false;
+  if (prefetchedHrefs.size >= MAX_PREFETCHED_HREFS) {
+    const oldest = prefetchedHrefs.values().next().value;
+    if (oldest !== undefined) prefetchedHrefs.delete(oldest);
+  }
+  prefetchedHrefs.add(href);
+  return true;
+}
+
 type SidebarNavItemProps = {
   item: NavItem;
   activeClientId?: string;
@@ -25,6 +39,7 @@ type SidebarNavItemProps = {
 
 export function SidebarNavItem({ item, activeClientId, onNavigate }: SidebarNavItemProps) {
   const pathname = usePathname();
+  const router = useRouter();
   const t = useTranslations("nav");
   const Icon = item.icon;
   const resolvedHref = resolveClientHref(item.href, activeClientId);
@@ -42,6 +57,9 @@ export function SidebarNavItem({ item, activeClientId, onNavigate }: SidebarNavI
   );
   const isActive = pathname === resolvedHref || isChildActive || isExtraActive;
   const [open, setOpen] = useState(isActive);
+  const prefetch = (href: string) => {
+    if (shouldPrefetch(href)) router.prefetch(href);
+  };
 
   if (hasChildren) {
     return (
@@ -68,7 +86,13 @@ export function SidebarNavItem({ item, activeClientId, onNavigate }: SidebarNavI
                 return (
                   <SidebarMenuSubItem key={child.title}>
                     <SidebarMenuSubButton asChild isActive={childActive}>
-                      <Link href={childHref} prefetch={false} onClick={onNavigate}>{t(child.title)}</Link>
+                      <Link
+                        href={childHref}
+                        prefetch={false}
+                        onClick={onNavigate}
+                        onMouseEnter={() => prefetch(childHref)}
+                        onFocus={() => prefetch(childHref)}
+                      >{t(child.title)}</Link>
                     </SidebarMenuSubButton>
                   </SidebarMenuSubItem>
                 );
@@ -83,7 +107,13 @@ export function SidebarNavItem({ item, activeClientId, onNavigate }: SidebarNavI
   return (
     <SidebarMenuItem>
       <SidebarMenuButton asChild isActive={isActive}>
-        <Link href={resolvedHref} prefetch={false} onClick={onNavigate}>
+        <Link
+          href={resolvedHref}
+          prefetch={false}
+          onClick={onNavigate}
+          onMouseEnter={() => prefetch(resolvedHref)}
+          onFocus={() => prefetch(resolvedHref)}
+        >
           {Icon ? <Icon className={cn("h-4 w-4", isActive ? "text-primary" : "text-muted-foreground")} /> : null}
           <span className="group-data-[state=collapsed]/sidebar-wrapper:md:hidden">{t(item.title)}</span>
         </Link>

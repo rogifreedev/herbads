@@ -911,7 +911,33 @@ async function syncMetaDemographicBreakdowns(
     }
   }
 
+  await refreshClientBreakdownsRollup(clientId, insightRanges);
+
   return { rowCount, errorCount: errors.length, errors: errors.slice(0, 10) };
+}
+
+// Best-effort: keep the pre-aggregated client_breakdowns_daily rollup in sync with the
+// ad-level creative_insight_breakdowns_daily rows that were just written. Never fatal.
+async function refreshClientBreakdownsRollup(clientId: string, insightRanges: Array<{ since: string; until: string }>) {
+  if (!insightRanges.length) return;
+  const since = insightRanges.reduce<string | null>((min, range) => (!min || range.since < min ? range.since : min), null);
+  const until = insightRanges.reduce<string | null>((max, range) => (!max || range.until > max ? range.until : max), null);
+
+  try {
+    const supabase = createSupabaseServiceRoleClient();
+    const { error: rollupError } = await supabase.rpc("refresh_client_breakdowns_daily", {
+      p_client_id: clientId,
+      p_since: since ?? null,
+      p_until: until ?? null
+    });
+    if (rollupError) {
+      console.warn(`[meta/sync] refresh_client_breakdowns_daily skipped for ${clientId}: ${rollupError.message}`);
+    }
+  } catch (error) {
+    console.warn(
+      `[meta/sync] refresh_client_breakdowns_daily skipped for ${clientId}: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
 }
 
 export async function syncMetaForClient(clientId: string, options?: MetaSyncOptions) {

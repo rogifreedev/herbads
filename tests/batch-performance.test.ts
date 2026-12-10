@@ -406,4 +406,15 @@ describe("hrefs and formatting", () => {
       dailyBudgetSource: null
     });
   });
+
+  it("parses slim raw->>daily_budget selections without the full Meta raw payload", () => {
+    // Shape produced by `daily_budget:raw->>daily_budget,lifetime_budget:raw->>lifetime_budget` (CBO ad set + campaign budget).
+    expect(
+      parseMetaDailyBudget({ daily_budget: null, lifetime_budget: null }, { daily_budget: "2500", lifetime_budget: null }, "EUR")
+    ).toEqual({ dailyBudget: 25, dailyBudgetSource: "campaign" });
+    expect(parseMetaDailyBudget({ daily_budget: null, lifetime_budget: "90000" }, null, "EUR")).toEqual({
+      dailyBudget: null,
+      dailyBudgetSource: null
+    });
+  });
 });

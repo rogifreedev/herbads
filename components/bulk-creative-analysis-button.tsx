@@ -9,7 +9,10 @@ import { Button } from "@/components/ui/button";
 
 type BulkCreativeAnalysisButtonProps = {
   clientId: string;
-  creativeIds: string[];
+  /** Explicit creative IDs to analyze. When omitted, the server resolves all client creatives on demand. */
+  creativeIds?: string[];
+  /** Count shown/confirmed when `creativeIds` is omitted. */
+  totalCount?: number;
 };
 
 type BulkStatus = {
@@ -29,7 +32,8 @@ function isActiveStatus(status?: string) {
   return status === "pending" || status === "running" || status === "paused";
 }
 
-export function BulkCreativeAnalysisButton({ clientId, creativeIds }: BulkCreativeAnalysisButtonProps) {
+export function BulkCreativeAnalysisButton({ clientId, creativeIds, totalCount }: BulkCreativeAnalysisButtonProps) {
+  const effectiveCount = creativeIds ? creativeIds.length : (totalCount ?? 0);
   const t = useTranslations("creatives");
   const tCommon = useTranslations("common");
   const locale = useLocale();
@@ -59,8 +63,17 @@ export function BulkCreativeAnalysisButton({ clientId, creativeIds }: BulkCreati
   }, [clientId]);
 
   useEffect(() => {
-    loadStatus().catch(() => undefined);
-  }, [loadStatus]);
+    let cancelled = false;
+    fetch(`/api/clients/${clientId}/creatives/bulk-analysis`, { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((result) => {
+        if (!cancelled && result) setStatus(result.status ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [clientId]);
 
   useEffect(() => {
     if (!isActiveStatus(status?.status)) return;
@@ -90,17 +103,28 @@ export function BulkCreativeAnalysisButton({ clientId, creativeIds }: BulkCreati
   }, [router, status, t]);
 
   async function analyzeAll() {
-    if (creativeIds.length === 0) return;
-
-    const confirmed = window.confirm(t("bulkConfirm", { count: creativeIds.length }));
-    if (!confirmed) return;
+    if (effectiveCount === 0) return;
 
     setLoading(true);
     try {
+      let targetIds = creativeIds;
+      if (!targetIds) {
+        const idsResponse = await fetch(`/api/clients/${clientId}/creatives/bulk-analysis?includeIds=1`, { cache: "no-store" });
+        const idsResult = await idsResponse.json().catch(() => ({}));
+        if (!idsResponse.ok || !Array.isArray(idsResult.creativeIds)) {
+          throw new Error(idsResult.error ?? t("bulkStartError"));
+        }
+        targetIds = idsResult.creativeIds as string[];
+        if (targetIds.length === 0) return;
+      }
+
+      const confirmed = window.confirm(t("bulkConfirm", { count: targetIds.length }));
+      if (!confirmed) return;
+
       const response = await fetch(`/api/clients/${clientId}/creatives/bulk-analysis`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ creativeIds })
+        body: JSON.stringify({ creativeIds: targetIds })
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? t("bulkStartError"));
@@ -136,9 +160,9 @@ export function BulkCreativeAnalysisButton({ clientId, creativeIds }: BulkCreati
   }
 
   return (
-    <Button type="button" variant="outline" className="border-herb-border" disabled={creativeIds.length === 0 || loading} onClick={analyzeAll}>
+    <Button type="button" variant="outline" className="border-herb-border" disabled={effectiveCount === 0 || loading} onClick={analyzeAll}>
       {loading ? <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> : <Sparkles className="mr-2 h-4 w-4" />}
-      {t("analyzeAllVisible", { count: creativeIds.length })}
+      {t("analyzeAllVisible", { count: effectiveCount })}
     </Button>
   );
 }

@@ -12,8 +12,9 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Separator } from "@/components/ui/separator";
 import { getPageTitle } from "@/lib/routes";
+import type { ClientSummary } from "@/lib/clients";
 
-export function Topbar() {
+export function Topbar({ initialClients }: { initialClients?: ClientSummary[] }) {
   const pathname = usePathname();
   const t = useTranslations("topbar");
   const tRoot = useTranslations();
@@ -34,7 +35,7 @@ export function Topbar() {
           <CheckCircle2 className="h-3.5 w-3.5" />
           {t("metaSynced")}
         </div>
-        {showClientSwitcher ? <ClientSwitcher /> : null}
+        {showClientSwitcher ? <ClientSwitcher initialClients={initialClients} /> : null}
         <CreateClientDialog trigger="icon" />
         <ThemeToggle />
         <LanguageSwitcher />

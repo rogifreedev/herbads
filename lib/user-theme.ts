@@ -1,10 +1,32 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { cookies } from "next/headers";
 import { APP_SESSION_COOKIE_NAME, verifyAppSessionCookie } from "@/lib/auth-session";
 import { isAllowedEmail } from "@/lib/auth-domains";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/service-role";
 import { isTheme, type Theme } from "@/lib/theme";
+
+export const THEME_COOKIE_NAME = "herbads_theme";
+export const THEME_COOKIE_MAX_AGE = 60 * 60 * 24 * 365;
+
+// Binds the cached theme to one identity so a shared browser never reuses another user's preference.
+function themeUserHash(email: string) {
+  return createHash("sha256").update(email.trim().toLowerCase()).digest("hex").slice(0, 16);
+}
+
+export function encodeThemeCookieValue(email: string, theme: Theme): string {
+  return `${theme}:${themeUserHash(email)}`;
+}
+
+export function parseThemeCookieValue(raw: string | undefined, email: string): Theme | null {
+  if (!raw) return null;
+  const separator = raw.indexOf(":");
+  if (separator < 0) return null;
+  const theme = raw.slice(0, separator);
+  const hash = raw.slice(separator + 1);
+  return isTheme(theme) && hash === themeUserHash(email) ? theme : null;
+}
 
 export async function getThemeUserEmail(): Promise<string | null> {
   const cookieStore = await cookies();
@@ -23,6 +45,9 @@ export async function getInitialUserTheme(): Promise<{ theme: Theme; userKey: st
   // Read request cookies outside the fallback so Next.js can opt out of prerendering.
   const email = await getThemeUserEmail();
   if (!email) return { theme: "light", userKey: "guest" };
+  const cookieStore = await cookies();
+  const cachedTheme = parseThemeCookieValue(cookieStore.get(THEME_COOKIE_NAME)?.value, email);
+  if (cachedTheme) return { theme: cachedTheme, userKey: email };
   try {
     const { data, error } = await createSupabaseServiceRoleClient()
       .from("user_preferences").select("theme").eq("user_email", email)

@@ -1,5 +1,6 @@
 import "server-only";
 
+import { unstable_cache } from "next/cache";
 import { BATCH_CACHE_TAGS, revalidateCacheTags } from "@/lib/cache-tags";
 import { getOptionalEnv } from "@/lib/env";
 import { driveRequest, fetchDriveMetadata, hasDriveCredentials } from "@/lib/google-drive-auth";
@@ -587,41 +588,103 @@ export async function deleteBatchDriveFolder(clientId: string, folderId: string)
   return getBatchSettings(clientId);
 }
 
-export async function getBatchOverview(clientId: string): Promise<BatchOverview> {
-  const { settings, error: settingsError } = await getBatchSettings(clientId);
-  if (!settings) {
-    return {
-      settings: null,
-      items: [],
-      totals: { folders: 0, live: 0, scheduled: 0, found: 0, missing: 0, metaEntities: 0 }
-    };
+class UncacheableServerResult<TResult> extends Error {
+  constructor(readonly result: TResult) {
+    super("Uncacheable server result");
   }
+}
 
-  const { items, error } = await listStoredBatchItems(clientId);
-  let overviewItems = items;
-  let versionError: string | null = null;
-  try {
-    overviewItems = attachBatchVersions(items, await readBatchVersions(clientId));
-  } catch {
-    versionError = "Batch-Versionen konnten nicht geladen werden. Bitte erneut laden.";
-  }
-
-  return {
-    settings: {
-      ...settings,
-      lastCheckError: settingsError ?? error ?? versionError ?? settings.lastCheckError
-    },
-    items: overviewItems,
-    totals: {
-      folders: overviewItems.length,
-      live: overviewItems.filter((item) => item.status === "live").length,
-      scheduled: overviewItems.filter((item) => item.status === "scheduled").length,
-      found: overviewItems.filter((item) => item.status === "found").length,
-      missing: overviewItems.filter((item) => item.status === "missing").length,
-      metaEntities: settings.lastMetaEntitiesCount
+/**
+ * Wraps a loader in `unstable_cache`, but only caches results the loader marks as cacheable,
+ * so transient database errors are never served from cache. Vitest has no incremental cache,
+ * therefore the loader runs directly there.
+ */
+export function withServerCache<TArgs extends unknown[], TResult>(
+  load: (...args: TArgs) => Promise<{ result: TResult; cacheable: boolean }>,
+  keyParts: string[],
+  options: { revalidate: number; tags: string[] }
+): (...args: TArgs) => Promise<TResult> {
+  const cached = unstable_cache(async (...args: TArgs) => {
+    const { result, cacheable } = await load(...args);
+    if (!cacheable) throw new UncacheableServerResult(result);
+    return result;
+  }, keyParts, options);
+  return async (...args: TArgs) => {
+    if (process.env.VITEST) return (await load(...args)).result;
+    try {
+      return await cached(...args);
+    } catch (error) {
+      if (error instanceof UncacheableServerResult) return error.result as TResult;
+      if (error instanceof Error && /incrementalCache missing/i.test(error.message)) return (await load(...args)).result;
+      throw error;
     }
   };
 }
+
+const VERSION_LOAD_ERROR = "Batch-Versionen konnten nicht geladen werden. Bitte erneut laden.";
+
+async function loadBatchOverview(clientId: string): Promise<{ result: BatchOverview; cacheable: boolean }> {
+  const [{ settings, error: settingsError }, { items, error }, versions] = await Promise.all([
+    getBatchSettings(clientId),
+    listStoredBatchItems(clientId),
+    readBatchVersions(clientId).then(
+      (value) => ({ value, failed: false as const }),
+      () => ({ value: null, failed: true as const })
+    )
+  ]);
+  if (!settings) {
+    return {
+      result: {
+        settings: null,
+        items: [],
+        totals: { folders: 0, live: 0, scheduled: 0, found: 0, missing: 0, metaEntities: 0 }
+      },
+      cacheable: !settingsError
+    };
+  }
+
+  let overviewItems = items;
+  let versionError: string | null = null;
+  if (versions.failed) {
+    versionError = VERSION_LOAD_ERROR;
+  } else {
+    try {
+      overviewItems = attachBatchVersions(items, versions.value);
+    } catch {
+      versionError = VERSION_LOAD_ERROR;
+    }
+  }
+
+  return {
+    result: {
+      settings: {
+        ...settings,
+        lastCheckError: settingsError ?? error ?? versionError ?? settings.lastCheckError
+      },
+      items: overviewItems,
+      totals: {
+        folders: overviewItems.length,
+        live: overviewItems.filter((item) => item.status === "live").length,
+        scheduled: overviewItems.filter((item) => item.status === "scheduled").length,
+        found: overviewItems.filter((item) => item.status === "found").length,
+        missing: overviewItems.filter((item) => item.status === "missing").length,
+        metaEntities: settings.lastMetaEntitiesCount
+      }
+    },
+    // Upload progress is persisted without cache revalidation, so in-flight launches must stay live.
+    cacheable: !settingsError && !error && !versionError && !hasActiveUploads(overviewItems)
+  };
+}
+
+function hasActiveUploads(items: BatchOverviewItem[]) {
+  return items.some((item) => item.versions?.some((version) => version.uploadStatus === "pending" || version.uploadStatus === "running"));
+}
+
+export const getBatchOverview: (clientId: string) => Promise<BatchOverview> = withServerCache(
+  loadBatchOverview,
+  ["batch-overview-v1"],
+  { revalidate: 60, tags: [...BATCH_CACHE_TAGS] }
+);
 
 async function listStoredBatchItems(clientId: string): Promise<{ items: BatchOverviewItem[]; error: string | null }> {
   try {

@@ -25,7 +25,7 @@ export function BatchStatusRefresh({ clientId, hasUploads = false }: { clientId:
     let lastAttempt = 0;
 
     async function refresh() {
-      if (disposed || document.hidden || controller || Date.now() - lastAttempt < 10_000) return;
+      if (disposed || document.hidden || controller || Date.now() - lastAttempt < 120_000) return;
       lastAttempt = Date.now();
       controller = new AbortController();
       const activeController = controller;
@@ -53,7 +53,7 @@ export function BatchStatusRefresh({ clientId, hasUploads = false }: { clientId:
     }
 
     void refresh();
-    const interval = window.setInterval(() => void refresh(), 60_000);
+    const interval = window.setInterval(() => void refresh(), 180_000);
     const onFocus = () => void refresh();
     document.addEventListener("visibilitychange", onFocus);
     window.addEventListener("focus", onFocus);

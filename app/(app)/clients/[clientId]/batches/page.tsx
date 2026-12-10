@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import { Settings } from "lucide-react";
 import { getLocale, getTranslations } from "next-intl/server";
@@ -9,17 +10,16 @@ import { EmptyState } from "@/components/empty-state";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { getBatchOverview, isBatchSnapshotStale } from "@/lib/batches";
+import { Skeleton } from "@/components/ui/skeleton";
+import { getBatchOverview, isBatchSnapshotStale, type BatchOverview } from "@/lib/batches";
 import { formatNumber } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
 export default async function BatchesPage({ params }: { params: Promise<{ clientId: string }> }) {
-  const { clientId } = await params;
-  const t = await getTranslations("batches");
-  const locale = await getLocale();
-  const overview = await getBatchOverview(clientId);
-  const settings = overview.settings;
+  const [{ clientId }, t] = await Promise.all([params, getTranslations("batches")]);
+  // Started once, awaited by both streamed boundaries below (single DB round trip).
+  const overviewPromise = getBatchOverview(clientId);
 
   return (
     <div className="space-y-6">
@@ -29,11 +29,31 @@ export default async function BatchesPage({ params }: { params: Promise<{ client
           <p className="mt-2 text-sm text-white/60">{t("subtitle")}</p>
         </div>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-          {settings && settings.folders.length > 0 ? <BatchCheckButton clientId={clientId} disabled={settings.lastCheckStatus === "running"} /> : null}
+          <Suspense fallback={null}>
+            <BatchesHeaderCheckButton clientId={clientId} overviewPromise={overviewPromise} />
+          </Suspense>
           <BatchesSectionNav clientId={clientId} active="batches" />
         </div>
       </div>
 
+      <Suspense fallback={<BatchesSkeleton />}>
+        <BatchesOverviewSection clientId={clientId} overviewPromise={overviewPromise} />
+      </Suspense>
+    </div>
+  );
+}
+
+async function BatchesHeaderCheckButton({ clientId, overviewPromise }: { clientId: string; overviewPromise: Promise<BatchOverview> }) {
+  const { settings } = await overviewPromise;
+  return settings && settings.folders.length > 0 ? <BatchCheckButton clientId={clientId} disabled={settings.lastCheckStatus === "running"} /> : null;
+}
+
+async function BatchesOverviewSection({ clientId, overviewPromise }: { clientId: string; overviewPromise: Promise<BatchOverview> }) {
+  const [t, locale, overview] = await Promise.all([getTranslations("batches"), getLocale(), overviewPromise]);
+  const settings = overview.settings;
+
+  return (
+    <>
       {!settings || settings.folders.length === 0 ? (
         <Card className="border-herb-border bg-herb-surface/90">
           <CardContent className="p-6">
@@ -109,6 +129,32 @@ export default async function BatchesPage({ params }: { params: Promise<{ client
           </Card>
         </>
       )}
+    </>
+  );
+}
+
+function BatchesSkeleton() {
+  return (
+    <div className="space-y-6">
+      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+        {Array.from({ length: 6 }, (_, index) => (
+          <Card key={index} className="border-herb-border bg-card">
+            <CardContent className="space-y-3 p-4">
+              <Skeleton className="h-3 w-20" />
+              <Skeleton className="h-8 w-16" />
+            </CardContent>
+          </Card>
+        ))}
+      </section>
+      <Card className="border-herb-border bg-card">
+        <CardHeader className="space-y-2">
+          <Skeleton className="h-6 w-40" />
+          <Skeleton className="h-4 w-72 max-w-full" />
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {Array.from({ length: 6 }, (_, index) => <Skeleton key={index} className="h-10 w-full" />)}
+        </CardContent>
+      </Card>
     </div>
   );
 }

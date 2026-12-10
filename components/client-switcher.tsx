@@ -27,14 +27,15 @@ const fallbackClients: ClientOption[] = mockClients.map((client) => ({
   source: "mock"
 }));
 
-export function ClientSwitcher() {
+export function ClientSwitcher({ initialClients }: { initialClients?: ClientOption[] }) {
   const t = useTranslations("common");
   const pathname = usePathname();
   const router = useRouter();
   const listId = useId();
   const input = useRef<HTMLInputElement>(null);
   const activeOption = useRef<HTMLButtonElement>(null);
-  const [clients, setClients] = useState<ClientOption[]>(fallbackClients);
+  const [clients, setClients] = useState<ClientOption[]>(() => (initialClients && initialClients.length > 0 ? initialClients : fallbackClients));
+  const hasInitialClients = Boolean(initialClients && initialClients.length > 0);
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [highlightedId, setHighlightedId] = useState("");
@@ -61,16 +62,22 @@ export function ClientSwitcher() {
       }
     }
 
-    loadClients().catch(() => {
-      if (!ignore) setClients(fallbackClients);
-    });
-    window.addEventListener("herbads-clients-changed", loadClients);
+    // Server-preloaded clients make the mount fetch redundant; live updates still refresh the list.
+    if (!hasInitialClients) {
+      loadClients().catch(() => {
+        if (!ignore) setClients(fallbackClients);
+      });
+    }
+    const handleClientsChanged = () => {
+      loadClients().catch(() => {});
+    };
+    window.addEventListener("herbads-clients-changed", handleClientsChanged);
 
     return () => {
       ignore = true;
-      window.removeEventListener("herbads-clients-changed", loadClients);
+      window.removeEventListener("herbads-clients-changed", handleClientsChanged);
     };
-  }, []);
+  }, [hasInitialClients]);
 
   useEffect(() => {
     const firstClient = clients[0];

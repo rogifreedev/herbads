@@ -1,4 +1,5 @@
 import "server-only";
+import { BATCH_CACHE_TAGS, expireCacheTags } from "@/lib/cache-tags";
 import { normalizeBatchCopy } from "@/lib/batch-launch-copy";
 import { validateAiDisclosure } from "@/lib/batch-ai-disclosure";
 import { canRestartBatch } from "@/lib/batch-launch-retry";
@@ -622,6 +623,7 @@ export async function createBatchLaunch(clientId: string, input: BatchLaunchInpu
       p_base_name: input.name, p_label: input.variantLabel?.trim() || null, p_payload: payload
     }).single();
     if (error) throw new Error(error.message);
+    if (!process.env.VITEST) expireCacheTags(...BATCH_CACHE_TAGS);
     return mapLaunchJob(data as BatchLaunchJobRow);
   }
   const { data, error } = await db
@@ -657,6 +659,7 @@ export async function createBatchLaunch(clientId: string, input: BatchLaunchInpu
     return mapLaunchJob(blocking);
   }
   if (error) throw new Error(error.message);
+  if (!process.env.VITEST) expireCacheTags(...BATCH_CACHE_TAGS);
   return mapLaunchJob(data as BatchLaunchJobRow);
 }
 

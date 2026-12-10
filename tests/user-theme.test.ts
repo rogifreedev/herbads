@@ -7,7 +7,7 @@ vi.mock("next/headers", () => ({ cookies: mocks.cookies }));
 vi.mock("@/lib/auth-session", () => ({ APP_SESSION_COOKIE_NAME: "herbads-session", verifyAppSessionCookie: mocks.verify }));
 vi.mock("@/lib/supabase/server", () => ({ createSupabaseServerClient: () => ({ auth: { getUser: mocks.getUser } }) }));
 vi.mock("@/lib/supabase/service-role", () => ({ createSupabaseServiceRoleClient: () => ({ from: mocks.from }) }));
-import { getInitialUserTheme, getThemeUserEmail } from "@/lib/user-theme";
+import { encodeThemeCookieValue, getInitialUserTheme, getThemeUserEmail, parseThemeCookieValue, THEME_COOKIE_MAX_AGE, THEME_COOKIE_NAME } from "@/lib/user-theme";
 import { PUT } from "@/app/api/user/theme/route";
 import { isTheme } from "@/lib/theme";
 
@@ -99,6 +99,46 @@ describe("User themes", () => {
     const response = await PUT(request({ theme: "dark" }));
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: "saveError" });
+  });
+  it("uses a matching theme cookie without querying Supabase", async () => {
+    const themeCookie = encodeThemeCookieValue("tester@herb-media.com", "dark");
+    mocks.cookies.mockResolvedValue({
+      get: (name: string) => ({ value: name === THEME_COOKIE_NAME ? themeCookie : "signed" }),
+      getAll: () => []
+    });
+    expect(await getInitialUserTheme()).toEqual({ theme: "dark", userKey: "tester@herb-media.com" });
+    expect(mocks.from).not.toHaveBeenCalled();
+  });
+  it("ignores a theme cookie written for a different user and falls back to Supabase", async () => {
+    const otherUserCookie = encodeThemeCookieValue("other@herb-media.com", "light");
+    mocks.cookies.mockResolvedValue({
+      get: (name: string) => ({ value: name === THEME_COOKIE_NAME ? otherUserCookie : "signed" }),
+      getAll: () => []
+    });
+    expect(await getInitialUserTheme()).toEqual({ theme: "dark", userKey: "tester@herb-media.com" });
+    expect(mocks.eq).toHaveBeenCalledWith("user_email", "tester@herb-media.com");
+  });
+  it("binds theme cookie values to the normalized identity and rejects malformed values", () => {
+    const value = encodeThemeCookieValue("Tester@herb-media.com", "dark");
+    expect(value).toMatch(/^dark:[0-9a-f]{16}$/);
+    expect(parseThemeCookieValue(value, "tester@herb-media.com")).toBe("dark");
+    expect(parseThemeCookieValue(value, "other@herb-media.com")).toBeNull();
+    for (const raw of [undefined, "", "dark", "system:" + value.split(":")[1], "signed"]) {
+      expect(parseThemeCookieValue(raw, "tester@herb-media.com")).toBeNull();
+    }
+  });
+  it("sets the identity-bound theme cookie after a successful save", async () => {
+    const response = await PUT(request({ theme: "light" }));
+    expect(response.status).toBe(200);
+    const cookie = response.cookies.get(THEME_COOKIE_NAME);
+    expect(cookie?.value).toBe(encodeThemeCookieValue("tester@herb-media.com", "light"));
+    expect(cookie).toMatchObject({ httpOnly: true, sameSite: "lax", path: "/", secure: true, maxAge: THEME_COOKIE_MAX_AGE });
+  });
+  it("does not set a theme cookie when saving fails", async () => {
+    mocks.result.mockResolvedValue({ error: { message: "secret details" } });
+    const response = await PUT(request({ theme: "dark" }));
+    expect(response.status).toBe(500);
+    expect(response.cookies.get(THEME_COOKIE_NAME)).toBeUndefined();
   });
   it("accepts only supported binary themes", () => {
     expect(["dark", "light", "system", null, false].map(isTheme)).toEqual([true, true, false, false, false]);

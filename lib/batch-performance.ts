@@ -1,10 +1,11 @@
 import "server-only";
 
+import { BATCH_CACHE_TAGS } from "@/lib/cache-tags";
 import { calculateCreativePerformanceScore } from "@/lib/creative-score";
 import type { InsightDateRange } from "@/lib/date-filters";
 import { aggregateInsightRows, emptyMetrics, toNumber, type PerformanceMetrics } from "@/lib/metrics";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/service-role";
-import { getBatchOverview } from "@/lib/batches";
+import { getBatchOverview, withServerCache } from "@/lib/batches";
 import {
   computeAdSharesAndWinner,
   expandBatchOverviewVersions,
@@ -78,6 +79,9 @@ type MetaAdSetRow = {
   status: string | null;
   effective_status: string | null;
   raw?: Record<string, unknown> | null;
+  /** Extracted via `raw->>daily_budget` so the full Meta JSONB (targeting etc.) is not transferred. */
+  daily_budget?: string | null;
+  lifetime_budget?: string | null;
   created_at?: string;
   updated_at?: string;
 };
@@ -89,6 +93,8 @@ type CampaignRow = {
   status?: string | null;
   effective_status?: string | null;
   raw?: Record<string, unknown> | null;
+  daily_budget?: string | null;
+  lifetime_budget?: string | null;
 };
 
 type AdRow = {
@@ -295,7 +301,7 @@ async function fetchAdSetsByIds(clientId: string, ids: string[]) {
   return fetchInChunks(ids, async (chunkIds) => {
     const { data, error } = await supabase
       .from("meta_ad_sets")
-      .select("id,ad_account_id,campaign_id,meta_adset_id,name,status,effective_status,raw")
+      .select("id,ad_account_id,campaign_id,meta_adset_id,name,status,effective_status,daily_budget:raw->>daily_budget,lifetime_budget:raw->>lifetime_budget")
       .eq("client_id", clientId)
       .in("id", chunkIds);
     if (error) throw new Error(error.message);
@@ -308,7 +314,7 @@ async function fetchCampaignsByIds(clientId: string, ids: string[]) {
   return fetchInChunks(ids, async (chunkIds) => {
     const { data, error } = await supabase
       .from("meta_campaigns")
-      .select("id,meta_campaign_id,name,raw")
+      .select("id,meta_campaign_id,name,daily_budget:raw->>daily_budget,lifetime_budget:raw->>lifetime_budget")
       .eq("client_id", clientId)
       .in("id", chunkIds);
     if (error) throw new Error(error.message);
@@ -357,10 +363,34 @@ function landingPagesOf(creatives: Array<Pick<CreativeRow, "landing_url"> | null
   return unique(creatives.map((creative) => creative?.landing_url?.trim())).sort((left, right) => left.localeCompare(right));
 }
 
-export async function listFoundBatchPerformance(clientId: string, dateRange?: InsightDateRange): Promise<{
-  batches: BatchPerformanceItem[];
-  error: string | null;
-}> {
+/** Budget fields as `parseMetaDailyBudget` expects them, from slim selects or a full `raw` row. */
+function budgetSource(row: Pick<MetaAdSetRow, "raw" | "daily_budget" | "lifetime_budget"> | null | undefined) {
+  if (!row) return null;
+  if (row.raw) return row.raw;
+  return { daily_budget: row.daily_budget ?? null, lifetime_budget: row.lifetime_budget ?? null };
+}
+
+function dateRangeFrom(since: string | null, until: string | null): InsightDateRange | undefined {
+  return since || until ? { since, until } : undefined;
+}
+
+type FoundBatchPerformanceResult = { batches: BatchPerformanceItem[]; error: string | null };
+
+const listFoundBatchPerformanceCached = withServerCache(
+  async (clientId: string, since: string | null, until: string | null) => {
+    const result = await listFoundBatchPerformanceUncached(clientId, dateRangeFrom(since, until));
+    return { result, cacheable: result.error === null };
+  },
+  ["batch-performance-list-v1"],
+  // BATCH_CACHE_TAGS already contains the metrics tag, so insight syncs invalidate these entries.
+  { revalidate: 60, tags: [...BATCH_CACHE_TAGS] }
+);
+
+export async function listFoundBatchPerformance(clientId: string, dateRange?: InsightDateRange): Promise<FoundBatchPerformanceResult> {
+  return listFoundBatchPerformanceCached(clientId, dateRange?.since ?? null, dateRange?.until ?? null);
+}
+
+async function listFoundBatchPerformanceUncached(clientId: string, dateRange?: InsightDateRange): Promise<FoundBatchPerformanceResult> {
   try {
     const overview = await getBatchOverview(clientId);
     const candidates = expandBatchOverviewVersions(overview.items);
@@ -369,16 +399,16 @@ export async function listFoundBatchPerformance(clientId: string, dateRange?: In
     if (candidates.length === 0) return { batches: [], error: overviewError };
 
     const adsetIds = unique(candidates.map((candidate) => candidate.adsetId));
-    const [aggregates, adSets, ads] = await Promise.all([
+    const [aggregates, adSets, ads, accountCurrencyById] = await Promise.all([
       fetchAdSetAggregates(clientId, adsetIds, dateRange),
       fetchAdSetsByIds(clientId, adsetIds),
-      fetchAdsByAdSetIds(clientId, adsetIds)
+      fetchAdsByAdSetIds(clientId, adsetIds),
+      fetchAccountCurrencies(clientId)
     ]);
 
-    const [campaigns, creatives, accountCurrencyById] = await Promise.all([
+    const [campaigns, creatives] = await Promise.all([
       fetchCampaignsByIds(clientId, unique(adSets.map((row) => row.campaign_id))),
-      fetchCreativeLandingUrls(clientId, unique(ads.map((row) => row.creative_id))),
-      fetchAccountCurrencies(clientId)
+      fetchCreativeLandingUrls(clientId, unique(ads.map((row) => row.creative_id)))
     ]);
 
     const aggregateByAdSet = new Map(aggregates.map((row) => [row.adset_id, row]));
@@ -423,7 +453,7 @@ function buildBatchItem(
   const { aggregate, adSet, ads } = context;
   const campaign = adSet?.campaign_id ? context.campaignById.get(adSet.campaign_id) ?? null : null;
   const currency = adSet?.ad_account_id ? context.accountCurrencyById.get(adSet.ad_account_id) ?? null : null;
-  const { dailyBudget, dailyBudgetSource } = parseMetaDailyBudget(adSet?.raw, campaign?.raw, currency);
+  const { dailyBudget, dailyBudgetSource } = parseMetaDailyBudget(budgetSource(adSet), budgetSource(campaign), currency);
   const metrics = metricsFromAggregate(aggregate);
   const creativeIds = unique(ads.map((ad) => ad.creative_id));
 
@@ -483,10 +513,31 @@ async function loadBatchContext(clientId: string, adSetId: string): Promise<Batc
   }
 }
 
-export async function getBatchAdSetPerformance(clientId: string, adSetId: string, dateRange?: InsightDateRange): Promise<{
-  detail: BatchAdSetPerformanceDetail | null;
-  error: string | null;
-}> {
+type BatchAdSetPerformanceResult = { detail: BatchAdSetPerformanceDetail | null; error: string | null };
+
+const getBatchAdSetPerformanceCached = withServerCache(
+  async (clientId: string, adSetId: string, since: string | null, until: string | null) => {
+    const result = await getBatchAdSetPerformanceUncached(clientId, adSetId, dateRangeFrom(since, until));
+    return { result, cacheable: result.error === null };
+  },
+  ["batch-adset-performance-v1"],
+  // BATCH_CACHE_TAGS already contains the metrics tag, so insight syncs invalidate these entries.
+  { revalidate: 60, tags: [...BATCH_CACHE_TAGS] }
+);
+
+export async function getBatchAdSetPerformance(
+  clientId: string,
+  adSetId: string,
+  dateRange?: InsightDateRange
+): Promise<BatchAdSetPerformanceResult> {
+  return getBatchAdSetPerformanceCached(clientId, adSetId, dateRange?.since ?? null, dateRange?.until ?? null);
+}
+
+async function getBatchAdSetPerformanceUncached(
+  clientId: string,
+  adSetId: string,
+  dateRange?: InsightDateRange
+): Promise<BatchAdSetPerformanceResult> {
   try {
     const supabase = createSupabaseServiceRoleClient();
     const { data: adSetData, error: adSetError } = await supabase

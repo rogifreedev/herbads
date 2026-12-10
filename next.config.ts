@@ -3,6 +3,9 @@ import createNextIntlPlugin from "next-intl/plugin";
 
 const nextConfig: NextConfig = {
   serverExternalPackages: ["pdf-parse", "mammoth", "@techstark/opencv-js"],
+  experimental: {
+    optimizePackageImports: ["lucide-react", "@tanstack/react-table", "react-day-picker"]
+  },
   images: {
     remotePatterns: [
       {

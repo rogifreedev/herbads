@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
 import { BulkCreativeAnalysisButton } from "@/components/bulk-creative-analysis-button";
@@ -10,7 +11,8 @@ import { MetaAdsTabs } from "@/components/meta-ads-tabs";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { listClientCreativeIds, listClientCreativesPage } from "@/lib/creatives";
+import { Skeleton } from "@/components/ui/skeleton";
+import { listClientCreativesPage } from "@/lib/creatives";
 import { formatCurrency, formatDate, formatDecimal, formatNumber } from "@/lib/metrics";
 
 type SearchParams = Record<string, string | string[] | undefined>;
@@ -72,8 +74,7 @@ function dateSearchSuffix(filters: ReturnType<typeof resolveDateFilters>) {
 
 export default async function ClientCreativesPage({ params, searchParams }: { params: Promise<{ clientId: string }>; searchParams: Promise<SearchParams> }) {
   const [{ clientId }, resolvedSearchParams] = await Promise.all([params, searchParams]);
-  const t = await getTranslations("creatives");
-  const tCommon = await getTranslations("common");
+  const [t, tCommon] = await Promise.all([getTranslations("creatives"), getTranslations("common")]);
   const dateFilters = resolveDateFilters(resolvedSearchParams);
   const activeDateRange = dateFilters.dateError ? undefined : dateFilters;
   const rankingPage = integerParam(resolvedSearchParams.rankingPage);
@@ -90,22 +91,20 @@ export default async function ClientCreativesPage({ params, searchParams }: { pa
     minRoas: firstParam(resolvedSearchParams.minRoas) ?? "",
     minCtr: firstParam(resolvedSearchParams.minCtr) ?? ""
   };
-  const [{ creatives, total, error }, creativeIds] = await Promise.all([
-    listClientCreativesPage(clientId, activeDateRange, {
-      page: rankingPage,
-      pageSize,
-      query: serverFilters.query,
-      type: serverFilters.type === "all" ? null : serverFilters.type,
-      status: serverFilters.status === "ALL" ? null : serverFilters.status,
-      funnel: serverFilters.funnel === "ALL" ? null : serverFilters.funnel,
-      sort: serverFilters.sort,
-      minScore: numberParam(resolvedSearchParams.minScore),
-      minSpend: numberParam(resolvedSearchParams.minSpend),
-      minRoas: numberParam(resolvedSearchParams.minRoas),
-      minCtr: numberParam(resolvedSearchParams.minCtr)
-    }),
-    listClientCreativeIds(clientId)
-  ]);
+  // Started once (not awaited) and shared by the streamed header button and content section.
+  const creativesPagePromise = listClientCreativesPage(clientId, activeDateRange, {
+    page: rankingPage,
+    pageSize,
+    query: serverFilters.query,
+    type: serverFilters.type === "all" ? null : serverFilters.type,
+    status: serverFilters.status === "ALL" ? null : serverFilters.status,
+    funnel: serverFilters.funnel === "ALL" ? null : serverFilters.funnel,
+    sort: serverFilters.sort,
+    minScore: numberParam(resolvedSearchParams.minScore),
+    minSpend: numberParam(resolvedSearchParams.minSpend),
+    minRoas: numberParam(resolvedSearchParams.minRoas),
+    minCtr: numberParam(resolvedSearchParams.minCtr)
+  });
   const detailHrefSuffix = dateFilters.dateError ? "" : dateSearchSuffix(dateFilters);
 
   return (
@@ -118,18 +117,71 @@ export default async function ClientCreativesPage({ params, searchParams }: { pa
           </div>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-end">
             <CreativeDateRangePicker defaultDays={30} />
-            <BulkCreativeAnalysisButton clientId={clientId} creativeIds={creativeIds} />
+            <Suspense fallback={<Skeleton className="h-10 w-64 rounded-md" />}>
+              <BulkAnalysisHeaderButton clientId={clientId} creativesPagePromise={creativesPagePromise} />
+            </Suspense>
           </div>
         </div>
       </div>
 
       <MetaAdsTabs clientId={clientId} active="creatives" />
 
+      {dateFilters.dateError ? <Alert variant="warning"><AlertDescription>{tCommon("dateRangeError")}</AlertDescription></Alert> : null}
+
+      <Suspense fallback={<CreativesSkeleton />}>
+        <CreativesContent
+          clientId={clientId}
+          creativesPagePromise={creativesPagePromise}
+          detailHrefSuffix={detailHrefSuffix}
+          rankingPage={rankingPage}
+          pageSize={pageSize}
+          serverFilters={serverFilters}
+        />
+      </Suspense>
+    </div>
+  );
+}
+
+type CreativesPageResult = Awaited<ReturnType<typeof listClientCreativesPage>>;
+type CreativeServerFilters = {
+  query: string;
+  type: string;
+  status: string;
+  funnel: string;
+  sort: "score" | "spend" | "roas" | "ctr" | "purchases" | "cpa" | "hookRate" | "outboundCvr";
+  minScore: string;
+  minSpend: string;
+  minRoas: string;
+  minCtr: string;
+};
+
+async function BulkAnalysisHeaderButton({ clientId, creativesPagePromise }: { clientId: string; creativesPagePromise: Promise<CreativesPageResult> }) {
+  const { total } = await creativesPagePromise;
+  return <BulkCreativeAnalysisButton clientId={clientId} totalCount={total} />;
+}
+
+async function CreativesContent({
+  clientId,
+  creativesPagePromise,
+  detailHrefSuffix,
+  rankingPage,
+  pageSize,
+  serverFilters
+}: {
+  clientId: string;
+  creativesPagePromise: Promise<CreativesPageResult>;
+  detailHrefSuffix: string;
+  rankingPage: number;
+  pageSize: number;
+  serverFilters: CreativeServerFilters;
+}) {
+  const [t, { creatives, total, error }] = await Promise.all([getTranslations("creatives"), creativesPagePromise]);
+
+  return (
+    <>
       {error ? (
         <Alert variant="warning"><AlertDescription>{error}</AlertDescription></Alert>
       ) : null}
-
-      {dateFilters.dateError ? <Alert variant="warning"><AlertDescription>{tCommon("dateRangeError")}</AlertDescription></Alert> : null}
 
       <CreativeRankingTable
         clientId={clientId}
@@ -188,6 +240,25 @@ export default async function ClientCreativesPage({ params, searchParams }: { pa
           ))}
         </CardContent>
       </Card>
+    </>
+  );
+}
+
+function CreativesSkeleton() {
+  return (
+    <div className="space-y-6">
+      <div className="rounded-xl border border-herb-border bg-card p-6">
+        <Skeleton className="h-6 w-48" />
+        <div className="mt-6 space-y-3">
+          {Array.from({ length: 8 }, (_, index) => <Skeleton key={index} className="h-10 w-full" />)}
+        </div>
+      </div>
+      <div className="rounded-xl border border-herb-border bg-card p-6">
+        <Skeleton className="h-6 w-40" />
+        <div className="mt-6 grid gap-4 md:grid-cols-3">
+          {Array.from({ length: 6 }, (_, index) => <Skeleton key={index} className="aspect-[4/5] w-full rounded-2xl" />)}
+        </div>
+      </div>
     </div>
   );
 }

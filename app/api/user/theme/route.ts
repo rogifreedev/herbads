@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { isTheme } from "@/lib/theme";
-import { getThemeUserEmail, saveUserTheme } from "@/lib/user-theme";
+import { encodeThemeCookieValue, getThemeUserEmail, saveUserTheme, THEME_COOKIE_MAX_AGE, THEME_COOKIE_NAME } from "@/lib/user-theme";
 
 const headers = { "Cache-Control": "private, no-store" };
 
@@ -24,7 +24,16 @@ export async function PUT(request: Request) {
   }
   try {
     await saveUserTheme(email, body.theme);
-    return NextResponse.json({ theme: body.theme }, { headers });
+    const response = NextResponse.json({ theme: body.theme }, { headers });
+    // Lets the root layout resolve the theme without a database round trip on later requests.
+    response.cookies.set(THEME_COOKIE_NAME, encodeThemeCookieValue(email, body.theme), {
+      httpOnly: true,
+      sameSite: "lax",
+      path: "/",
+      secure: new URL(request.url).protocol === "https:",
+      maxAge: THEME_COOKIE_MAX_AGE
+    });
+    return response;
   } catch {
     return NextResponse.json({ error: "saveError" }, { status: 500, headers });
   }

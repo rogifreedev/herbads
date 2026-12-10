@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import { CalendarDays, Download } from "lucide-react";
 import { getTranslations } from "next-intl/server";
@@ -7,26 +8,13 @@ import { ClientPerformanceCard } from "@/components/client-performance-card";
 import { CreativeRankingTable } from "@/components/creative-ranking-table";
 import { MetricCard } from "@/components/metric-card";
 import { Separator } from "@/components/ui/separator";
-import { resolveInsightDateFilters } from "@/lib/date-filters";
+import { Skeleton } from "@/components/ui/skeleton";
+import { resolveInsightDateFilters, type InsightDateRange } from "@/lib/date-filters";
 import { formatCurrency, formatDecimal, formatNumber, formatPercent, getAgencyPerformanceOverviewForRange } from "@/lib/metrics";
 
 export default async function DashboardPage() {
-  const [t, tCommon] = await Promise.all([getTranslations("dashboard"), getTranslations("common")]);
+  const t = await getTranslations("dashboard");
   const dateRange = resolveInsightDateFilters({}, 30);
-  const { metrics, clients, hasData } = await getAgencyPerformanceOverviewForRange(dateRange);
-  const metricCards = hasData
-    ? [
-        { label: "Ad Spend", value: formatCurrency(metrics.spend), change: `${formatNumber(metrics.impressions)} Impr.`, tone: "neutral" as const },
-        { label: "Blended ROAS", value: formatDecimal(metrics.roas), change: t("revenueChange", { value: formatCurrency(metrics.purchaseValue) }), tone: "positive" as const },
-        { label: "Sales", value: formatNumber(metrics.purchases), change: `${metrics.costPerPurchase === null ? "-" : formatCurrency(metrics.costPerPurchase)} CPP`, tone: "positive" as const },
-        { label: "CTR", value: formatPercent(metrics.ctr), change: `${formatNumber(metrics.outboundClicks)} Outbound`, tone: "neutral" as const }
-      ]
-    : [
-        { label: "Ad Spend", value: "-", change: t("noInsightsYet"), tone: "neutral" as const },
-        { label: "Blended ROAS", value: "-", change: t("startMetaSync"), tone: "neutral" as const },
-        { label: "Sales", value: "-", change: tCommon("noData"), tone: "neutral" as const },
-        { label: "CTR", value: "-", change: tCommon("noData"), tone: "neutral" as const }
-      ];
 
   return (
     <div className="flex flex-1 flex-col gap-6">
@@ -67,6 +55,39 @@ export default async function DashboardPage() {
         </Card>
       </section>
 
+      <Suspense fallback={<DashboardPerformanceSkeleton />}>
+        <AgencyPerformanceSection dateRange={dateRange} />
+      </Suspense>
+
+      <section>
+        <CreativeRankingTable />
+      </section>
+    </div>
+  );
+}
+
+async function AgencyPerformanceSection({ dateRange }: { dateRange: InsightDateRange }) {
+  const [t, tCommon, { metrics, clients, hasData }] = await Promise.all([
+    getTranslations("dashboard"),
+    getTranslations("common"),
+    getAgencyPerformanceOverviewForRange(dateRange)
+  ]);
+  const metricCards = hasData
+    ? [
+        { label: "Ad Spend", value: formatCurrency(metrics.spend), change: `${formatNumber(metrics.impressions)} Impr.`, tone: "neutral" as const },
+        { label: "Blended ROAS", value: formatDecimal(metrics.roas), change: t("revenueChange", { value: formatCurrency(metrics.purchaseValue) }), tone: "positive" as const },
+        { label: "Sales", value: formatNumber(metrics.purchases), change: `${metrics.costPerPurchase === null ? "-" : formatCurrency(metrics.costPerPurchase)} CPP`, tone: "positive" as const },
+        { label: "CTR", value: formatPercent(metrics.ctr), change: `${formatNumber(metrics.outboundClicks)} Outbound`, tone: "neutral" as const }
+      ]
+    : [
+        { label: "Ad Spend", value: "-", change: t("noInsightsYet"), tone: "neutral" as const },
+        { label: "Blended ROAS", value: "-", change: t("startMetaSync"), tone: "neutral" as const },
+        { label: "Sales", value: "-", change: tCommon("noData"), tone: "neutral" as const },
+        { label: "CTR", value: "-", change: tCommon("noData"), tone: "neutral" as const }
+      ];
+
+  return (
+    <>
       <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         {metricCards.map((metric) => (
           <MetricCard key={metric.label} {...metric} />
@@ -102,10 +123,25 @@ export default async function DashboardPage() {
           <p className="text-sm text-muted-foreground">{t("noActivePartners")}</p>
         )}
       </section>
+    </>
+  );
+}
 
-      <section>
-        <CreativeRankingTable />
+function DashboardPerformanceSkeleton() {
+  return (
+    <>
+      <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        {Array.from({ length: 4 }, (_, index) => <Skeleton key={index} className="h-32 rounded-xl" />)}
       </section>
-    </div>
+      <section className="space-y-4">
+        <div className="space-y-2">
+          <Skeleton className="h-7 w-64" />
+          <Skeleton className="h-4 w-96 max-w-full" />
+        </div>
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-56 rounded-xl" />)}
+        </div>
+      </section>
+    </>
   );
 }
