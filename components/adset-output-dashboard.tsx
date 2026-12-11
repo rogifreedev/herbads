@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { ChevronDown, ExternalLink, ImageIcon, Layers, Loader2, RefreshCw, Video } from "lucide-react";
@@ -13,7 +13,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { AdsetOutputReport, OutputMediaType } from "@/lib/adset-output-summary";
 
-export function AdsetOutputDashboard() {
+type AdsetOutputDashboardProps = {
+  initialQueryKey?: string;
+  initialData?: AdsetOutputReport;
+  initialError?: string;
+};
+
+export function AdsetOutputDashboard({ initialQueryKey, initialData, initialError }: AdsetOutputDashboardProps = {}) {
   const t = useTranslations("adsetOutput");
   const locale = useLocale();
   const params = useSearchParams();
@@ -27,34 +33,59 @@ export function AdsetOutputDashboard() {
   const queryKey = query.toString();
   const [revision, setRevision] = useState(0);
   const requestKey = `${queryKey}:${revision}`;
-  const [result, setResult] = useState<{ key: string; data?: AdsetOutputReport; error?: string }>();
+  const [cache, setCache] = useState<Record<string, AdsetOutputReport>>(() =>
+    initialQueryKey !== undefined && initialData ? { [initialQueryKey]: initialData } : {}
+  );
+  const hasServerInitial = revision === 0 && initialQueryKey === queryKey && (initialData !== undefined || initialError !== undefined);
+  const [result, setResult] = useState<{ key: string; data?: AdsetOutputReport; error?: string }>(() =>
+    hasServerInitial ? { key: requestKey, data: initialData, error: initialError } : { key: "" }
+  );
   const [expanded, setExpanded] = useState<string[]>([]);
-  const loading = result?.key !== requestKey;
-  const data = loading ? undefined : result?.data;
-  const error = loading ? undefined : result?.error;
+  const cachedData = revision === 0 ? cache[queryKey] : undefined;
+  const resolved =
+    result.key === requestKey
+      ? result
+      : hasServerInitial
+        ? { key: requestKey, data: initialData, error: initialError }
+        : cachedData
+          ? { key: requestKey, data: cachedData, error: undefined }
+          : undefined;
+  const loading = !resolved;
+  const data = resolved?.data;
+  const error = resolved?.error;
 
   useEffect(() => {
+    if (resolved) return;
     const controller = new AbortController();
-    fetch(`/api/adset-output?${queryKey}`, { signal: controller.signal, cache: "no-store" })
+    const refreshSuffix = revision > 0 ? `${queryKey ? "&" : ""}refresh=1` : "";
+    fetch(`/api/adset-output?${queryKey}${refreshSuffix}`, { signal: controller.signal, cache: "no-store" })
       .then(async (response) => {
         const body = await response.json();
         if (!response.ok) throw new Error(body.error === "invalidDate" ? "invalidDate" : "loadError");
         return body as AdsetOutputReport;
       })
-      .then((data) => { if (!controller.signal.aborted) setResult({ key: requestKey, data }); })
-      .catch((error) => {
-        if (!controller.signal.aborted) setResult({ key: requestKey, error: error.message === "invalidDate" ? "invalidDate" : "loadError" });
+      .then((fetched) => {
+        if (!controller.signal.aborted) {
+          setCache((prev) => ({ ...prev, [queryKey]: fetched }));
+          setResult({ key: requestKey, data: fetched });
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setResult({ key: requestKey, error: err.message === "invalidDate" ? "invalidDate" : "loadError" });
       });
     return () => controller.abort();
-  }, [queryKey, requestKey]);
+  }, [queryKey, requestKey, resolved, revision]);
 
   const types: OutputMediaType[] = ["video", "static"];
   if (data?.totals.mixed) types.push("mixed");
   if (data?.totals.unknown) types.push("unknown");
-  const number = (value: number) => new Intl.NumberFormat(locale).format(value);
-  const date = (value: string) => new Intl.DateTimeFormat(locale, {
-    day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC"
-  }).format(new Date(`${value}T00:00:00Z`));
+  const numberFormatter = useMemo(() => new Intl.NumberFormat(locale), [locale]);
+  const dateFormatter = useMemo(
+    () => new Intl.DateTimeFormat(locale, { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC" }),
+    [locale]
+  );
+  const number = (value: number) => numberFormatter.format(value);
+  const date = (value: string) => dateFormatter.format(new Date(`${value}T00:00:00Z`));
   const columns = types.length + 2;
   const metrics = [
     { key: "total" as const, icon: Layers, color: "text-primary" },
@@ -62,6 +93,15 @@ export function AdsetOutputDashboard() {
     { key: "static" as const, icon: ImageIcon, color: "text-emerald-700 dark:text-emerald-300" },
     ...types.filter((type) => type === "mixed" || type === "unknown").map((key) => ({ key, icon: Layers, color: "text-muted-foreground" }))
   ];
+
+  function handleRefresh() {
+    setCache((prev) => {
+      const next = { ...prev };
+      delete next[queryKey];
+      return next;
+    });
+    setRevision((value) => value + 1);
+  }
 
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6">
@@ -74,7 +114,7 @@ export function AdsetOutputDashboard() {
           <CreativeDateRangePicker defaultDays={30} />
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="outline" size="icon" className="shrink-0" aria-label={t("refresh")} disabled={loading} onClick={() => setRevision((value) => value + 1)}>
+              <Button variant="outline" size="icon" className="shrink-0" aria-label={t("refresh")} disabled={loading} onClick={handleRefresh}>
                 <RefreshCw className="h-4 w-4" />
               </Button>
             </TooltipTrigger>
@@ -86,7 +126,7 @@ export function AdsetOutputDashboard() {
         <Alert variant="warning" role="alert">
           <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
             {t(error)}
-            {error !== "invalidDate" ? <Button variant="outline" size="sm" onClick={() => setRevision((value) => value + 1)}>{t("retry")}</Button> : null}
+            {error !== "invalidDate" ? <Button variant="outline" size="sm" onClick={handleRefresh}>{t("retry")}</Button> : null}
           </AlertDescription>
         </Alert>
       ) : loading ? (
