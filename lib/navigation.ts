@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { ChartNoAxesCombined, FileText, FolderKanban, LayoutDashboard, Sparkles, Swords, Settings } from "lucide-react";
+import { ChartNoAxesCombined, FileText, FolderKanban, LayoutDashboard, Megaphone, Sparkles, Swords, Settings } from "lucide-react";
 
 export type NavItem = {
   /** Message key within the "nav" namespace. */
@@ -39,6 +39,15 @@ export const navItems: NavItem[] = [
       { title: "clientProfile", href: "/clients/[clientId]/settings" },
       { title: "knowledgeBase", href: "/clients/[clientId]/knowledge" },
       { title: "settings", href: "/clients/[clientId]/meta/settings" }
+    ]
+  },
+  {
+    title: "googleAds",
+    href: "/clients/[clientId]/google-ads/campaigns",
+    icon: Megaphone,
+    children: [
+      { title: "googleCampaigns", href: "/clients/[clientId]/google-ads/campaigns" },
+      { title: "settings", href: "/clients/[clientId]/google-ads/settings" }
     ]
   },
   {

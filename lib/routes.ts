@@ -33,6 +33,8 @@ export function replaceClientInPath(pathname: string, nextClientId: string) {
 
 /** Returns a full message key path (e.g. "nav.dashboard") for use with a root-namespace translator. */
 export function getPageTitle(pathname: string): string {
+  if (pathname.startsWith("/clients/") && pathname.includes("/google-ads/settings")) return "nav.googleSettings";
+  if (pathname.startsWith("/clients/") && pathname.includes("/google-ads/campaigns")) return "nav.googleCampaigns";
   if (pathname.startsWith("/dashboard/adset-output")) return "nav.adsetOutput";
   if (pathname.startsWith("/uploads")) return "nav.uploads";
   if (pathname.startsWith("/clients") && pathname.includes("/comments")) return "nav.comments";
