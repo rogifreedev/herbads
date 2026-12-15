@@ -3,6 +3,7 @@ import "server-only";
 import { unstable_cache } from "next/cache";
 import { CACHE_TAGS, VIDEO_TRANSCRIPT_CACHE_TAGS, revalidateCacheTags } from "@/lib/cache-tags";
 import { getOptionalEnv } from "@/lib/env";
+import { metaGraphUrl } from "@/lib/meta/version";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/service-role";
 
 type JsonRecord = Record<string, unknown>;
@@ -295,13 +296,12 @@ function extractPageIdCandidate(creative: CreativeRow) {
   return stringValue(objectStorySpec?.page_id);
 }
 
-async function fetchMetaVideoSource(videoId: string) {
-  const token = getOptionalEnv("META_SYSTEM_USER_ACCESS_TOKEN");
+async function fetchMetaVideoSource(videoId: string, token = getOptionalEnv("META_SYSTEM_USER_ACCESS_TOKEN")) {
   if (!token) return null;
 
-  const apiVersion = getOptionalEnv("META_API_VERSION", "v20.0");
-  const url = `https://graph.facebook.com/${apiVersion}/${videoId}?fields=source&access_token=${token}`;
-  const response = await fetch(url, { cache: "no-store" });
+  const url = metaGraphUrl(videoId);
+  url.searchParams.set("fields", "source");
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
   const payload = (await response.json()) as MetaVideoResponse;
 
   if (!response.ok || payload.error) {
@@ -315,9 +315,9 @@ async function fetchMetaPageAccessToken(pageId: string) {
   const token = getOptionalEnv("META_SYSTEM_USER_ACCESS_TOKEN");
   if (!token) return null;
 
-  const apiVersion = getOptionalEnv("META_API_VERSION", "v20.0");
-  const url = `https://graph.facebook.com/${apiVersion}/${pageId}?fields=access_token&access_token=${token}`;
-  const response = await fetch(url, { cache: "no-store" });
+  const url = metaGraphUrl(pageId);
+  url.searchParams.set("fields", "access_token");
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
   const payload = (await response.json()) as MetaPageResponse;
 
   if (!response.ok || payload.error) {
@@ -327,27 +327,15 @@ async function fetchMetaPageAccessToken(pageId: string) {
   return payload.access_token ?? null;
 }
 
-async function fetchMetaVideoSourceWithToken(videoId: string, accessToken: string) {
-  const apiVersion = getOptionalEnv("META_API_VERSION", "v20.0");
-  const url = `https://graph.facebook.com/${apiVersion}/${videoId}?fields=source&access_token=${accessToken}`;
-  const response = await fetch(url, { cache: "no-store" });
-  const payload = (await response.json()) as MetaVideoResponse;
-
-  if (!response.ok || payload.error) {
-    return null;
-  }
-
-  return payload.source ?? null;
-}
-
 async function fetchMetaAdVideoSource(metaAccountId: string, videoId: string) {
   const token = getOptionalEnv("META_SYSTEM_USER_ACCESS_TOKEN");
   if (!token) return null;
 
-  const apiVersion = getOptionalEnv("META_API_VERSION", "v20.0");
-  const filtering = encodeURIComponent(JSON.stringify([{ field: "id", operator: "IN", value: [videoId] }]));
-  const url = `https://graph.facebook.com/${apiVersion}/${metaAccountId}/advideos?fields=id,source&filtering=${filtering}&limit=1&access_token=${token}`;
-  const response = await fetch(url, { cache: "no-store" });
+  const url = metaGraphUrl(`${metaAccountId}/advideos`);
+  url.searchParams.set("fields", "id,source");
+  url.searchParams.set("filtering", JSON.stringify([{ field: "id", operator: "IN", value: [videoId] }]));
+  url.searchParams.set("limit", "1");
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
   const payload = (await response.json()) as MetaAdVideoListResponse;
 
   if (!response.ok || payload.error) {
@@ -400,7 +388,7 @@ async function resolveVideoSource(creative: CreativeRow, metaAccount: MetaAdAcco
     const pageAccessToken = await fetchMetaPageAccessToken(pageId);
     if (pageAccessToken) {
       for (const videoId of videoIds) {
-        const source = await fetchMetaVideoSourceWithToken(videoId, pageAccessToken);
+        const source = await fetchMetaVideoSource(videoId, pageAccessToken);
         if (source) return { url: source, videoId, resolver: "meta_page_video_source" };
       }
     }

@@ -73,6 +73,7 @@ describe("live Meta lead form discovery", () => {
       templateFormId: null
     });
     const formsCall = fetcher.mock.calls.find(([url]) => url.pathname.endsWith("/leadgen_forms"))!;
+    expect(fetcher.mock.calls.map(([url]) => url.pathname)).toEqual(["/v27.0/555", "/v27.0/555/leadgen_forms"]);
     expect(formsCall[0].toString()).not.toContain("page-secret");
     expect(fetcher.mock.calls.every(([, init]) => (init?.method ?? "GET") === "GET")).toBe(true);
     // Cached for the picker.
@@ -91,6 +92,24 @@ describe("live Meta lead form discovery", () => {
     const { getLiveBatchLeadForms } = await import("@/lib/meta/batch-lead-forms");
     expect((await getLiveBatchLeadForms("act_111", "555")).forms).toEqual([
       { id: "7", name: "Direct", status: "ACTIVE", locale: null, source: "page" }
+    ]);
+    expect(fetcher.mock.calls.map(([url]) => url.pathname)).toEqual(["/v27.0/555", "/v27.0/555/leadgen_forms"]);
+  });
+
+  it("keeps cursor requests on the v27 page endpoint even when Meta returns an old next URL", async () => {
+    vi.stubEnv("META_API_VERSION", "v20.0");
+    routes.push(pageToken, (url, init) => {
+      if (auth(init) !== "Bearer page-secret") return;
+      return url.searchParams.get("after") === "cursor+2"
+        ? Response.json({ data: [{ id: "2", name: "B", status: "ACTIVE" }] })
+        : Response.json({ data: [{ id: "1", name: "A", status: "ACTIVE" }],
+            paging: { next: "https://graph.facebook.com/v20.0/555/leadgen_forms", cursors: { after: "cursor+2" } } });
+    });
+    const { getLiveBatchLeadForms } = await import("@/lib/meta/batch-lead-forms");
+    const { forms } = await getLiveBatchLeadForms("act_111", "555");
+    expect(forms.map((item) => item.id)).toEqual(["1", "2"]);
+    expect(fetcher.mock.calls.map(([url]) => url.pathname)).toEqual([
+      "/v27.0/555", "/v27.0/555/leadgen_forms", "/v27.0/555/leadgen_forms"
     ]);
   });
 

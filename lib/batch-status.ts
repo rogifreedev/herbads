@@ -2,6 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/service-role";
 import { getRequiredEnv } from "@/lib/env";
+import { META_API_VERSION } from "@/lib/meta/version";
 import { metaLaunchRequest } from "@/lib/meta/batch-launch";
 import { BATCH_CACHE_TAGS, revalidateCacheTags } from "@/lib/cache-tags";
 import type { BatchOverviewItem } from "@/lib/batches";
@@ -101,7 +102,7 @@ const refreshes = new Map<string, { expires: number; promise: Promise<BatchStatu
 
 export function refreshBatchMetaStatuses(clientId: string) {
   const tokenHash = createHash("sha256").update(getRequiredEnv("META_SYSTEM_USER_ACCESS_TOKEN")).digest("hex");
-  const key = `${clientId}:${process.env.META_API_VERSION || "v25.0"}:${tokenHash}`;
+  const key = `${clientId}:${META_API_VERSION}:${tokenHash}`;
   const cached = refreshes.get(key);
   if (cached && cached.expires > Date.now()) return cached.promise;
   const entry = { expires: Infinity, promise: refreshStatuses(clientId) };

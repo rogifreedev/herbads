@@ -3,6 +3,7 @@ import "server-only";
 import { META_DATA_CACHE_TAGS, revalidateCacheTags } from "@/lib/cache-tags";
 import { MetaApiRequestError, metaRequestLabel, type MetaApiFailure } from "@/lib/meta/api-error";
 import { normalizeMetaAccountStatus } from "@/lib/meta/daily-sync";
+import { metaGraphUrl } from "@/lib/meta/version";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/service-role";
 import { getOptionalEnv } from "@/lib/env";
 
@@ -207,23 +208,17 @@ function getMetaToken() {
   return token;
 }
 
-function getApiVersion() {
-  return getOptionalEnv("META_API_VERSION", "v20.0");
-}
-
 async function fetchMeta<T>(pathOrUrl: string): Promise<T> {
   const token = getMetaToken();
-  const url = pathOrUrl.startsWith("http")
-    ? pathOrUrl
-    : `https://graph.facebook.com/${getApiVersion()}/${pathOrUrl}${pathOrUrl.includes("?") ? "&" : "?"}access_token=${token}`;
-  const endpoint = metaRequestLabel(url);
+  const url = metaGraphUrl(pathOrUrl);
+  const endpoint = metaRequestLabel(url.href);
   const configuredAttempts = Number(getOptionalEnv("META_API_REQUEST_ATTEMPTS", "3"));
   const maxAttempts = Math.min(5, Math.max(1, Math.floor(Number.isFinite(configuredAttempts) ? configuredAttempts : 3)));
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     let response: Response;
     try {
-      response = await fetch(url, { cache: "no-store" });
+      response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: "no-store" });
     } catch (error) {
       const requestError = new MetaApiRequestError({
         endpoint,

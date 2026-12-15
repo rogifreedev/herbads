@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { getRequiredEnv } from "@/lib/env";
+import { META_API_VERSION, metaGraphUrl } from "@/lib/meta/version";
 import type { BatchCampaign, BatchTemplate } from "@/lib/batch-launch-types";
 import { extractLeadFormIdFromCreative } from "@/lib/batch-launch-plan";
 
@@ -27,12 +28,9 @@ export function isMetaRateLimitError(error: unknown) {
 export async function metaLaunchRequest<T>(
   path: string,
   data?: Record<string, unknown> | FormData,
-  video = false,
-  apiVersion?: string
+  video = false
 ): Promise<T> {
-  const version = apiVersion ?? (process.env.META_API_VERSION?.trim() || "v25.0");
-  if (!/^v\d+\.\d+$/.test(version)) throw new Error("Ungueltige Meta API Version.");
-  const url = new URL(`https://${video ? "graph-video" : "graph"}.facebook.com/${version}/${path}`);
+  const url = metaGraphUrl(path, video);
   let response: Response;
   const headers: Record<string, string> = {
     Authorization: `Bearer ${getRequiredEnv("META_SYSTEM_USER_ACCESS_TOKEN")}`
@@ -99,7 +97,7 @@ const optionsCache = new Map<string, { expires: number; promise: Promise<BatchOp
 
 export function getLiveBatchOptions(metaAccountId: string, fresh = false): Promise<BatchOptions> {
   const tokenHash = createHash("sha256").update(getRequiredEnv("META_SYSTEM_USER_ACCESS_TOKEN")).digest("hex");
-  const key = `${process.env.META_API_VERSION || "v25.0"}:${metaAccountId}:${tokenHash}`;
+  const key = `${META_API_VERSION}:${metaAccountId}:${tokenHash}`;
   const cached = optionsCache.get(key);
   if (!fresh && cached && cached.expires > Date.now()) return cached.promise;
   // Reuse in-flight requests and recent picker data; the serialized queue worker still validates with Meta.

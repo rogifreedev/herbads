@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { getRequiredEnv } from "@/lib/env";
+import { META_API_VERSION } from "@/lib/meta/version";
 import { metaLaunchList, metaLaunchRequest } from "@/lib/meta/batch-launch";
 import { validateProductExtension } from "@/lib/batch-product-extension";
 import type { BatchCatalogDiscovery, BatchCatalogOption, BatchCatalogWarning, BatchProductExtension } from "@/lib/batch-launch-types";
@@ -10,7 +11,7 @@ const cache = new Map<string, { expires: number; promise: Promise<unknown> }>();
 
 function cached<T>(key: string, fresh: boolean, load: () => Promise<T>) {
   const tokenHash = createHash("sha256").update(getRequiredEnv("META_SYSTEM_USER_ACCESS_TOKEN")).digest("hex");
-  key = `${process.env.META_API_VERSION || "v25.0"}:${tokenHash}:${key}`;
+  key = `${META_API_VERSION}:${tokenHash}:${key}`;
   const previous = cache.get(key);
   if (!fresh && previous && previous.expires > Date.now()) return previous.promise as Promise<T>;
   const entry = { expires: Date.now() + 5 * 60_000, promise: load() };

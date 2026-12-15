@@ -378,6 +378,28 @@ export function validateCopy(copy: BatchLaunchCopy, destinationMode: BatchDestin
     throw new Error("Ungueltiger Call-to-Action oder URL-Parameter.");
 }
 
+// Old templates may still specify retired placements. Dropping the last position
+// without dropping its platform would accidentally opt in to every position on it.
+export function normalizeBatchPlacements(targeting: Record<string, unknown>) {
+  for (const [platform, retired] of [["instagram", "explore"], ["messenger", "story"]] as const) {
+    const key = `${platform}_positions`;
+    const positions = targeting[key];
+    if (!Array.isArray(positions) || !positions.includes(retired)) continue;
+    const remaining = positions.filter((position) => position !== retired);
+    if (remaining.length) {
+      targeting[key] = remaining;
+      continue;
+    }
+    const publishers = targeting.publisher_platforms;
+    const platforms = Array.isArray(publishers) ? publishers.filter((item) => item !== platform) : [];
+    if (!platforms.length) {
+      throw new Error("Die Vorlage enthält keine eindeutige gültige Platzierung mehr. Bitte die Platzierungen im Referenz-Adset prüfen.");
+    }
+    delete targeting[key];
+    targeting.publisher_platforms = platforms;
+  }
+}
+
 export function buildAdSetPayload(
   name: string,
   campaign: BatchCampaign,
@@ -413,6 +435,7 @@ export function buildAdSetPayload(
   if (!template.optimization_goal || !template.billing_event)
     throw new Error("Optimierungsziel oder Abrechnungsart fehlt in der Vorlage.");
   const targeting = structuredClone(template.targeting ?? {}) as Record<string, unknown>;
+  normalizeBatchPlacements(targeting);
   const automation = targeting.targeting_automation as { advantage_audience?: unknown } | undefined;
   if ((automation?.advantage_audience === 0 || automation?.advantage_audience === "0") && "age_range" in targeting) {
     // Meta can return age_range for manual audiences but rejects it on creation. Keep their hard age limits.
@@ -592,10 +615,9 @@ export function buildCreativePayload(
           description_label: { name: "batch_descriptions" },
           [label]: { name: "batch_story" },
           customization_spec: {
-            publisher_platforms: ["facebook", "instagram", "messenger"],
+            publisher_platforms: ["facebook", "instagram"],
             facebook_positions: ["story", "facebook_reels"],
-            instagram_positions: ["story", "reels"],
-            messenger_positions: ["story"]
+            instagram_positions: ["story", "reels"]
           }
         },
         {

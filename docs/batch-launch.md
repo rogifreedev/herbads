@@ -23,7 +23,7 @@ and Meta match names without Enter, navigation or additional Drive/Meta/Supabase
 - Service-account tokens use Google's official auth library, `drive.readonly`, cached tokens with refresh, a bounded token request and sanitized failures. Folder discovery, batch media listing, size probes, streamed images and resumed video ranges use the same credential selector. Service-account authentication does not guarantee that Google will lift a traffic block.
 - Rollback: set `GOOGLE_DRIVE_AUTH_MODE=api_key` and redeploy. Keep the existing API key unchanged. Existing Meta IDs, upload offsets, queue controls and paused/activation state are not rewritten when changing modes.
 - `META_SYSTEM_USER_ACCESS_TOKEN`: server-only token with `ads_management` and access to the selected account and Facebook page.
-- `META_API_VERSION`: optional Graph version override; batch creation defaults to `v25.0`.
+- Graph and Marketing API requests use `v27.0`, pinned in [lib/meta/version.ts](../lib/meta/version.ts). This also covers video uploads, pagination, AI disclosure and readback. The legacy `META_API_VERSION` environment variable no longer overrides the version.
 - Supabase migration `20260915193915_add_batch_meta_launches.sql` adds account presets, resumable jobs and the copy statistics function. Tables and RPC are service-role only; API routes use the existing employee authentication middleware and validate account/client ownership.
 - Migration `20260915200639_add_batch_adset_favorites.sql` adds account-scoped favorite adset references, also service-role only. Favoriting never changes an object on Meta. Favorites refer to current source adsets rather than stale configuration snapshots.
 

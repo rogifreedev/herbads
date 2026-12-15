@@ -1,6 +1,7 @@
 import "server-only";
 
 import { getOptionalEnv } from "@/lib/env";
+import { metaGraphUrl } from "@/lib/meta/version";
 
 export type MetaAdAccountOption = {
   id: string;
@@ -30,7 +31,6 @@ const META_FIELDS = "id,account_id,name,currency,timezone_name";
 
 export async function listMetaAdAccounts() {
   const accessToken = getOptionalEnv("META_SYSTEM_USER_ACCESS_TOKEN");
-  const apiVersion = getOptionalEnv("META_API_VERSION", "v20.0");
 
   if (!accessToken) {
     return {
@@ -40,10 +40,11 @@ export async function listMetaAdAccounts() {
   }
 
   const accounts: MetaAdAccountOption[] = [];
-  let nextUrl: string | null = `https://graph.facebook.com/${apiVersion}/me/adaccounts?fields=${META_FIELDS}&limit=100&access_token=${accessToken}`;
+  let nextUrl: string | null = `me/adaccounts?fields=${META_FIELDS}&limit=100`;
 
   while (nextUrl) {
-    const response = await fetch(nextUrl, { cache: "no-store" });
+    const url = metaGraphUrl(nextUrl);
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" });
     const payload = (await response.json()) as MetaAdAccountResponse;
 
     if (!response.ok || payload.error) {

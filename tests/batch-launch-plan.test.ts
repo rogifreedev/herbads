@@ -143,6 +143,23 @@ describe("batch media matching", () => {
 });
 
 describe("paused adset payloads", () => {
+  it("removes retired positions without enabling new placements or mutating the reference", () => {
+    const targeting = { ...template.targeting, publisher_platforms: ["instagram", "messenger", "facebook"],
+      instagram_positions: ["stream", "explore", "explore_home"], messenger_positions: ["story"] };
+    const payload = buildAdSetPayload("Batch", campaign, { ...template, targeting }, settings, "EUR");
+    expect(payload.targeting).toMatchObject({
+      publisher_platforms: ["instagram", "facebook"], instagram_positions: ["stream", "explore_home"]
+    });
+    expect(payload.targeting).not.toHaveProperty("messenger_positions");
+    expect(targeting.messenger_positions).toEqual(["story"]);
+    expect(targeting.instagram_positions).toContain("explore");
+  });
+
+  it("blocks an obsolete placement-only template instead of falling back to automatic delivery", () => {
+    const targeting = { ...template.targeting, publisher_platforms: ["instagram"], instagram_positions: ["explore"] };
+    expect(() => buildAdSetPayload("Batch", campaign, { ...template, targeting }, settings, "EUR")).toThrow(/Platzierung/);
+  });
+
   it.each([0, "0"])("omits Meta's read-back age_range with Advantage+ disabled (%s)", (flag) => {
     const raw = {
       ...template,
@@ -434,6 +451,11 @@ describe("Meta creative payloads", () => {
       }
     });
     expect(payload).not.toHaveProperty("object_story_spec.link_data");
+    expect(payload).toHaveProperty("asset_feed_spec.asset_customization_rules.0.customization_spec", {
+      publisher_platforms: ["facebook", "instagram"],
+      facebook_positions: ["story", "facebook_reels"],
+      instagram_positions: ["story", "reels"]
+    });
   });
   it("sets video thumbnails and video placement labels", () => {
     const payload = buildCreativePayload(

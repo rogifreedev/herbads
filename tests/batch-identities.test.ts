@@ -87,7 +87,7 @@ describe("account identity API", () => {
       ],
       instagramAccounts: [{ id: "456", name: "@brand", legacyId: "789" }]
     });
-    expect(fetcher.mock.calls.every(([url]) => url.pathname.startsWith("/v25.0/act_111/"))).toBe(true);
+    expect(fetcher.mock.calls.every(([url]) => url.pathname.startsWith("/v27.0/act_111/"))).toBe(true);
     expect(fetcher).toHaveBeenCalledTimes(4);
   });
   it("reuses in-flight requests, isolates accounts and tokens, and supports fresh validation", async () => {
@@ -119,7 +119,7 @@ describe("account identity API", () => {
     const kohl = { id: "17841402245652920", username: "kohl_test" };
     const fetcher = vi.fn(async (url: URL, init: RequestInit) => {
       expect(init.method).toBe("GET");
-      expect(url.pathname.startsWith("/v25.0/act_438274112849522/")).toBe(true);
+      expect(url.pathname.startsWith("/v27.0/act_438274112849522/")).toBe(true);
       if (url.pathname.endsWith("/promote_pages"))
         return Response.json({ data: [{ id: "185898518141154", name: "Kohl" }] });
       if (url.pathname.endsWith("/connected_instagram_accounts"))

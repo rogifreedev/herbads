@@ -1,4 +1,3 @@
-export const AI_DISCLOSURE_API_VERSION = "v27.0";
 export const AI_DISCLOSURE_CREATIVE_FIELDS = "id,generative_asset_spec";
 
 export type MetaAiDisclosureCreative = {

@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { getRequiredEnv } from "@/lib/env";
+import { META_API_VERSION } from "@/lib/meta/version";
 import { metaLaunchList } from "@/lib/meta/batch-launch";
 
 type Locale = { id: number; name: string };
@@ -23,7 +24,7 @@ export async function getBatchLocales(query: string, language: string, ids?: num
   }
   if (!ids.length) return [];
   const tokenHash = createHash("sha256").update(getRequiredEnv("META_SYSTEM_USER_ACCESS_TOKEN")).digest("hex");
-  const key = `${process.env.META_API_VERSION || "v25.0"}:${locale}:${tokenHash}`;
+  const key = `${META_API_VERSION}:${locale}:${tokenHash}`;
   let entry = catalogs.get(key);
   if (!entry || entry.expires <= Date.now()) {
     // Resolve IDs from Meta's catalog instead of guessing a language from the target country.

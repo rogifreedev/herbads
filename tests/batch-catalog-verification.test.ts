@@ -65,7 +65,7 @@ describe("read-only catalog inspection", () => {
     expect(mocks.request.mock.calls[1]).toEqual(["act_111/adcreatives", expect.objectContaining({
       generative_asset_spec: { transparency_metadata: { self_disclosure: { enroll_status: "OPT_IN" } } },
       execution_options: ["validate_only"]
-    }), false, "v27.0"]);
+    })]);
   });
   it.each([-1, 0.5, 1, NaN])("rejects invalid group index %s before contacting Meta", async (index) => {
     await expect(inspectBatchCatalogCreative("client", "job", index)).rejects.toThrow();

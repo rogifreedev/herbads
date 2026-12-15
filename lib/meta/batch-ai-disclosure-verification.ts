@@ -1,7 +1,7 @@
 import "server-only";
 import { getBatchLaunchJob, launchAccount } from "@/lib/batch-launch";
 import { buildCreativePayload } from "@/lib/batch-launch-plan";
-import { AI_DISCLOSURE_API_VERSION } from "@/lib/batch-ai-disclosure";
+import { AI_DISCLOSURE_CREATIVE_FIELDS } from "@/lib/batch-ai-disclosure";
 import { metaLaunchRequest } from "@/lib/meta/batch-launch";
 
 export async function inspectBatchAiDisclosure(clientId: string, jobId: string, validate = false) {
@@ -13,7 +13,7 @@ export async function inspectBatchAiDisclosure(clientId: string, jobId: string, 
     throw new Error("Werbekonto stimmt nicht mit dem Upload ueberein.");
   if (!input.aiDisclosure) throw new Error("Dieser Upload hat keine KI-Medienkennzeichnung angefordert.");
   const result = await metaLaunchRequest<{ data: Array<{ id: string; generative_asset_spec?: unknown }> }>(
-    `act_${accountId}/adcreatives?fields=id,generative_asset_spec&limit=50`, undefined, false, AI_DISCLOSURE_API_VERSION
+    `act_${accountId}/adcreatives?fields=${AI_DISCLOSURE_CREATIVE_FIELDS}&limit=50`
   );
   const validations = [];
   if (validate) {
@@ -27,7 +27,7 @@ export async function inspectBatchAiDisclosure(clientId: string, jobId: string, 
         ...buildCreativePayload(group, files, job.state.media, input.copy, creativeDestination, input.productExtension, input.aiDisclosure),
         // Never allow this diagnostic to create or activate an object.
         execution_options: ["validate_only"]
-      }, false, AI_DISCLOSURE_API_VERSION);
+      });
       validations.push({ name: "current-payload", success: response.success === true });
     } catch (error) {
       validations.push({ name: "current-payload", success: false, error: error instanceof Error ? error.message : "Meta-Validierung fehlgeschlagen." });

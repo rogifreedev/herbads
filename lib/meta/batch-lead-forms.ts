@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { getRequiredEnv } from "@/lib/env";
+import { META_API_VERSION, metaGraphUrl } from "@/lib/meta/version";
 import { extractLeadFormIdFromCreative } from "@/lib/batch-launch-plan";
 import {
   MetaLaunchError,
@@ -22,12 +23,6 @@ const ENRICH_CONCURRENCY = 10;
 const TTL = 5 * 60_000;
 const cache = new Map<string, { expires: number; promise: Promise<BatchLeadFormDiscovery> }>();
 
-function apiVersion() {
-  const version = process.env.META_API_VERSION?.trim() || "v25.0";
-  if (!/^v\d+\.\d+$/.test(version)) throw new Error("Ungueltige Meta API Version.");
-  return version;
-}
-
 export function getLiveBatchLeadForms(
   metaAccountId: string,
   pageId: string,
@@ -40,7 +35,7 @@ export function getLiveBatchLeadForms(
   const templateId = options.templateId && META_ID.test(options.templateId) ? options.templateId : "";
   const accountId = typeof options.accountId === "string" ? options.accountId : "";
   const tokenHash = createHash("sha256").update(getRequiredEnv("META_SYSTEM_USER_ACCESS_TOKEN")).digest("hex");
-  const key = `${process.env.META_API_VERSION || "v25.0"}:${metaAccountId}:${page}:${templateId}:${accountId}:${tokenHash}`;
+  const key = `${META_API_VERSION}:${metaAccountId}:${page}:${templateId}:${accountId}:${tokenHash}`;
   const cached = cache.get(key);
   if (!options.fresh && cached && cached.expires > Date.now()) return cached.promise;
   const entry = { expires: Date.now() + TTL, promise: loadLeadForms(page, templateId, accountId) };
@@ -61,11 +56,10 @@ export function getLiveBatchLeadForms(
 
 // Page tokens are only sent as a header and never appear in errors, logs or return values.
 async function listWithPageToken(pageId: string, pageToken: string) {
-  const version = apiVersion();
   const forms: MetaLeadForm[] = [];
   let after: string | undefined;
   do {
-    const url = new URL(`https://graph.facebook.com/${version}/${pageId}/leadgen_forms`);
+    const url = metaGraphUrl(`${pageId}/leadgen_forms`);
     url.searchParams.set("fields", FORM_FIELDS);
     url.searchParams.set("limit", "100");
     if (after) url.searchParams.set("after", after);

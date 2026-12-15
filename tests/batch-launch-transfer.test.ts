@@ -11,7 +11,6 @@ import { groupBatchMedia } from "@/lib/batch-launch-plan";
 beforeEach(() => {
   vi.stubEnv("GOOGLE_DRIVE_API_KEY", "test-key");
   vi.stubEnv("META_SYSTEM_USER_ACCESS_TOKEN", "test-token");
-  vi.stubEnv("META_API_VERSION", "v25.0");
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -213,24 +212,42 @@ describe("bounded Drive transfers", () => {
 });
 
 describe("Meta write safety", () => {
-  it("scopes the disclosure API version to individual requests", async () => {
+  it("keeps every phase of ad creation on v27 even with an outdated environment override", async () => {
+    vi.stubEnv("META_API_VERSION", "v20.0");
     const fetch = vi.fn().mockImplementation(async () => Response.json({ id: "123" }));
     vi.stubGlobal("fetch", fetch);
-    await metaLaunchRequest("act_111/adcreatives", {}, false, "v27.0");
-    await metaLaunchRequest("123?fields=id", undefined, false, "v27.0");
+    await metaLaunchRequest("act_111/adsets", { status: "PAUSED", execution_options: ["validate_only"] });
     await metaLaunchRequest("act_111/adsets", { status: "PAUSED" });
+    await metaLaunchRequest("act_111/adimages", { bytes: "AA==" });
+    await metaLaunchRequest("act_111/adcreatives", { name: "Regular" });
+    await metaLaunchRequest("act_111/adcreatives", { generative_asset_spec: {} });
+    await metaLaunchRequest("123?fields=id,generative_asset_spec");
+    await metaLaunchRequest("act_111/ads", { creative: { creative_id: "123" } });
     expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://graph.facebook.com/v27.0/act_111/adsets",
+      "https://graph.facebook.com/v27.0/act_111/adsets",
+      "https://graph.facebook.com/v27.0/act_111/adimages",
       "https://graph.facebook.com/v27.0/act_111/adcreatives",
-      "https://graph.facebook.com/v27.0/123?fields=id",
-      "https://graph.facebook.com/v25.0/act_111/adsets"
+      "https://graph.facebook.com/v27.0/act_111/adcreatives",
+      "https://graph.facebook.com/v27.0/123?fields=id,generative_asset_spec",
+      "https://graph.facebook.com/v27.0/act_111/ads"
     ]);
+    expect(fetch.mock.calls.map(([, options]) => options.method)).toEqual(["POST", "POST", "POST", "POST", "POST", "GET", "POST"]);
   });
-  it("puts the token only in the authorization header and uses the video host", async () => {
-    const fetch = vi.fn().mockResolvedValue(Response.json({ id: "123" }));
+  it("keeps all video upload phases on the v27 video host and sends tokens only by header", async () => {
+    const fetch = vi.fn().mockImplementation(async () => Response.json({ id: "123" }));
     vi.stubGlobal("fetch", fetch);
     await metaLaunchRequest("act_111/advideos", { upload_phase: "start" }, true);
-    expect(String(fetch.mock.calls[0][0])).toBe("https://graph-video.facebook.com/v25.0/act_111/advideos");
-    expect(fetch.mock.calls[0][1].headers.Authorization).toBe("Bearer test-token");
+    const chunk = new FormData();
+    chunk.set("upload_phase", "transfer");
+    await metaLaunchRequest("act_111/advideos", chunk, true);
+    await metaLaunchRequest("act_111/advideos", { upload_phase: "finish" }, true);
+    for (const [url, options] of fetch.mock.calls) {
+      expect(String(url)).toBe("https://graph-video.facebook.com/v27.0/act_111/advideos");
+      expect(options.headers.Authorization).toBe("Bearer test-token");
+    }
+    expect(fetch.mock.calls[1][1].body).toBe(chunk);
+    expect(fetch.mock.calls[1][1].headers["Content-Type"]).toBeUndefined();
   });
   it("never blindly retries an interrupted creation", async () => {
     const fetch = vi.fn().mockRejectedValue(new Error("network"));

@@ -10,9 +10,10 @@ import {
   expandBatchDescriptionVariants,
   extractLeadFormIdFromCreative,
   isLeadCampaignObjective,
+  normalizeBatchPlacements,
   validateLaunchActivation
 } from "@/lib/batch-launch-plan";
-import { AI_DISCLOSURE_API_VERSION, AI_DISCLOSURE_CREATIVE_FIELDS, hasAiDisclosure, type MetaAiDisclosureCreative } from "@/lib/batch-ai-disclosure";
+import { AI_DISCLOSURE_CREATIVE_FIELDS, hasAiDisclosure, type MetaAiDisclosureCreative } from "@/lib/batch-ai-disclosure";
 import { validateBatchIdentity } from "@/lib/batch-launch-identities";
 import { getLiveBatchIdentities } from "@/lib/meta/batch-identities";
 import { validateLiveBatchProductExtension } from "@/lib/meta/batch-catalogs";
@@ -26,6 +27,24 @@ import {
   metaLaunchRequest
 } from "@/lib/meta/batch-launch";
 import { BATCH_CACHE_TAGS, revalidateCacheTags } from "@/lib/cache-tags";
+
+function prepareTargeting(adset: Record<string, unknown>, campaign: Record<string, unknown>) {
+  const targeting = adset.targeting as Record<string, unknown> | undefined;
+  if (!targeting) return;
+  normalizeBatchPlacements(targeting);
+
+  // v27 opts eligible Sales campaigns into device expansion when the flag is
+  // missing. Keep existing manual restrictions and any explicit expansion choice.
+  if (campaign.objective !== "OUTCOME_SALES" || adset.destination_type !== "WEBSITE") return;
+  const categories = campaign.special_ad_categories;
+  if (Array.isArray(categories) && categories.some((category) => category !== "NONE")) return;
+  if (![targeting.user_os, targeting.user_device].some((list) => Array.isArray(list) && list.length)) return;
+  const automation = targeting.targeting_automation as Record<string, unknown> | undefined;
+  const settings = automation?.individual_setting as Record<string, unknown> | undefined;
+  if (settings?.device == null) {
+    targeting.targeting_automation = { ...automation, individual_setting: { ...settings, device: 0 } };
+  }
+}
 
 function createdId(result: { id?: string }) {
   if (!result.id || !/^\d+$/.test(result.id))
@@ -73,9 +92,7 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
   async function createObject(operation: string, path: string, values: Record<string, unknown>) {
     state.inFlight = operation;
     await persist();
-    const result = values.generative_asset_spec
-      ? await metaLaunchRequest<{ id: string }>(path, values, false, AI_DISCLOSURE_API_VERSION)
-      : await metaLaunchRequest<{ id: string }>(path, values);
+    const result = await metaLaunchRequest<{ id: string }>(path, values);
     return createdId(result);
   }
 
@@ -158,7 +175,8 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
       await validateLiveBatchProductExtension(metaAccountId, input.productExtension);
       const campaign = mapBatchCampaign(rawCampaign);
       validateLaunchActivation(input.activate, campaign, input.activationBudget);
-      const adsetPayload = { ...payload.adsetPayload };
+      const adsetPayload = structuredClone(payload.adsetPayload);
+      prepareTargeting(adsetPayload, rawCampaign);
       if (campaign.dailyBudget || campaign.lifetimeBudget) {
         for (const field of ["daily_budget", "lifetime_budget", "bid_strategy", "bid_amount"]) delete adsetPayload[field];
       } else if (!(Number(adsetPayload.daily_budget) > 0 || Number(adsetPayload.lifetime_budget) > 0)) {
@@ -166,7 +184,7 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
       }
       if (JSON.stringify(adsetPayload) !== JSON.stringify(payload.adsetPayload) ||
           JSON.stringify(campaign) !== JSON.stringify(payload.campaign)) {
-        // Save under this worker's lease so the next queue step cannot reuse the stale budget.
+        // Creation must use exactly the budget and targeting submitted for validation.
         const prepared = { ...payload, campaign, adsetPayload };
         const { data, error } = await db.from("batch_launch_jobs").update({ payload: prepared })
           .eq("client_id", clientId).eq("id", job.id).eq("lease_token", token).select("id").single();
@@ -284,7 +302,7 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
             state.step = "ad";
             if (input.aiDisclosure && !ad.aiDisclosureVerified) {
               const creative = await metaLaunchRequest<MetaAiDisclosureCreative>(
-                `${ad.creativeId}?fields=${AI_DISCLOSURE_CREATIVE_FIELDS}`, undefined, false, AI_DISCLOSURE_API_VERSION
+                `${ad.creativeId}?fields=${AI_DISCLOSURE_CREATIVE_FIELDS}`
               );
               if (!hasAiDisclosure(creative))
                 throw new Error("Meta hat die KI-Medienkennzeichnung nicht bestaetigt. Anzeigenerstellung angehalten; bitte die Kennzeichnung in Meta pruefen.");

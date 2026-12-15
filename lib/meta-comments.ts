@@ -5,6 +5,7 @@ import { CACHE_TAGS, expireCacheTags } from "@/lib/cache-tags";
 import { isLikelyLowValueProductQuestion } from "@/lib/comment-candidate-filter";
 import { getOptionalEnv } from "@/lib/env";
 import { commentFetchSince, latestCommentWatermark } from "@/lib/meta-comment-sync-watermark";
+import { metaGraphUrl } from "@/lib/meta/version";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/service-role";
 
 type JsonRecord = Record<string, unknown>;
@@ -101,10 +102,9 @@ function metaToken() {
   return token;
 }
 
-async function fetchMetaPage(url: URL | string, accessToken = metaToken()): Promise<MetaPage> {
-  const requestUrl = typeof url === "string" ? new URL(url) : url;
-  if (!requestUrl.searchParams.has("access_token")) requestUrl.searchParams.set("access_token", accessToken);
-  const response = await fetch(requestUrl, { cache: "no-store" });
+async function fetchMetaPage(url: string, accessToken: string): Promise<MetaPage> {
+  const requestUrl = metaGraphUrl(url);
+  const response = await fetch(requestUrl, { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" });
   const payload = await response.json().catch(() => ({})) as MetaPage & { error?: { message?: string } };
   if (!response.ok || payload.error) throw new Error(payload.error?.message ?? `Meta Kommentare konnten nicht geladen werden (${response.status}).`);
   return payload;
@@ -121,9 +121,8 @@ function flattenComments(comments: MetaComment[]) {
   return flattened;
 }
 
-async function fetchStoryComments(storyId: string, since: string | null, accessToken: string) {
-  const version = getOptionalEnv("META_API_VERSION", "v20.0");
-  const url = new URL(`https://graph.facebook.com/${version}/${storyId}/comments`);
+function storyCommentsUrl(storyId: string, since: string | null) {
+  const url = metaGraphUrl(`${storyId}/comments`);
   url.searchParams.set("fields", "id,message,created_time,from{id,name},like_count,comment_count,parent{id},comments.limit(100){id,message,created_time,from{id,name},like_count,comment_count,parent{id}}");
   url.searchParams.set("filter", "stream");
   url.searchParams.set("order", "reverse_chronological");
@@ -133,8 +132,12 @@ async function fetchStoryComments(storyId: string, since: string | null, accessT
     url.searchParams.set("since", String(timestamp));
   }
 
+  return url;
+}
+
+async function fetchStoryComments(storyId: string, since: string | null, accessToken: string) {
   const comments: MetaComment[] = [];
-  let next: string | null = url.toString();
+  let next: string | null = storyCommentsUrl(storyId, since).toString();
   let page = 0;
   const maxPages = Math.max(1, Number(getOptionalEnv("META_COMMENTS_MAX_PAGES_PER_STORY", "20")) || 20);
   while (next && page < maxPages) {
@@ -147,15 +150,8 @@ async function fetchStoryComments(storyId: string, since: string | null, accessT
 }
 
 function storyCommentsRelativeUrl(storyId: string, since: string | null) {
-  const version = getOptionalEnv("META_API_VERSION", "v20.0");
-  const params = new URLSearchParams({
-    fields: "id,message,created_time,from{id,name},like_count,comment_count,parent{id},comments.limit(100){id,message,created_time,from{id,name},like_count,comment_count,parent{id}}",
-    filter: "stream",
-    order: "reverse_chronological",
-    limit: "100"
-  });
-  if (since) params.set("since", String(Math.max(0, Math.floor(new Date(since).getTime() / 1000) - 300)));
-  return `${version}/${storyId}/comments?${params.toString()}`;
+  const url = storyCommentsUrl(storyId, since);
+  return url.pathname.slice(1) + url.search;
 }
 
 async function fetchStoryCommentsBatch(items: Array<{ source: StorySource; since: string | null }>, accessToken: string) {
@@ -164,7 +160,7 @@ async function fetchStoryCommentsBatch(items: Array<{ source: StorySource; since
     include_headers: "false",
     batch: JSON.stringify(items.map((item) => ({ method: "GET", relative_url: storyCommentsRelativeUrl(item.source.storyId, item.since) })))
   });
-  const response = await fetch("https://graph.facebook.com/", { method: "POST", body, cache: "no-store" });
+  const response = await fetch(metaGraphUrl(""), { method: "POST", body, cache: "no-store" });
   const payload = await response.json().catch(() => null) as Array<{ code?: number; body?: string }> | { error?: { message?: string } } | null;
   if (!response.ok || !Array.isArray(payload)) {
     const message = payload && !Array.isArray(payload) ? payload.error?.message : null;
@@ -190,11 +186,9 @@ async function fetchStoryCommentsBatch(items: Array<{ source: StorySource; since
 }
 
 async function resolvePageAccessToken(pageId: string) {
-  const version = getOptionalEnv("META_API_VERSION", "v20.0");
-  const url = new URL(`https://graph.facebook.com/${version}/${pageId}`);
+  const url = metaGraphUrl(pageId);
   url.searchParams.set("fields", "access_token");
-  url.searchParams.set("access_token", metaToken());
-  const response = await fetch(url, { cache: "no-store" });
+  const response = await fetch(url, { headers: { Authorization: `Bearer ${metaToken()}` }, cache: "no-store" });
   const payload = await response.json().catch(() => ({})) as { access_token?: string; error?: { message?: string } };
   if (!response.ok || payload.error || !payload.access_token) {
     throw new Error(payload.error?.message ?? `Kein Page Access Token fuer Seite ${pageId} verfuegbar.`);

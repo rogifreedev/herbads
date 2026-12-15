@@ -1,6 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { getRequiredEnv } from "@/lib/env";
+import { META_API_VERSION } from "@/lib/meta/version";
 import { metaLaunchList } from "@/lib/meta/batch-launch";
 import type { BatchIdentity, BatchLaunchIdentities } from "@/lib/batch-launch-types";
 
@@ -9,7 +10,7 @@ const cache = new Map<string, { expires: number; promise: Promise<BatchLaunchIde
 export function getLiveBatchIdentities(metaAccountId: string, fresh = false): Promise<BatchLaunchIdentities> {
   if (!/^act_\d+$/.test(metaAccountId)) throw new Error("Ungueltiges Meta-Werbekonto.");
   const tokenHash = createHash("sha256").update(getRequiredEnv("META_SYSTEM_USER_ACCESS_TOKEN")).digest("hex");
-  const key = `${process.env.META_API_VERSION || "v25.0"}:${metaAccountId}:${tokenHash}`;
+  const key = `${META_API_VERSION}:${metaAccountId}:${tokenHash}`;
   const cached = cache.get(key);
   if (!fresh && cached && cached.expires > Date.now()) return cached.promise;
   const entry = { expires: Date.now() + 10 * 60_000, promise: loadIdentities(metaAccountId) };

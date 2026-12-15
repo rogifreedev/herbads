@@ -185,14 +185,41 @@ beforeEach(() => {
 });
 
 describe("resumable paused batch worker", () => {
-  it("creates and verifies disclosed creatives with v27 without upgrading other requests", async () => {
+  it.each([
+    { categories: [], device: undefined, expected: 0 },
+    { categories: ["NONE"], device: 1, expected: 1 },
+    { categories: ["HOUSING"], device: undefined, expected: undefined }
+  ])("keeps queued placements and device restrictions consistent at validation and creation: %j", async ({ categories, device, expected }) => {
+    row.state.validated = false;
+    row.payload.adsetPayload.targeting = {
+      ...template.targeting, user_os: ["iOS"], instagram_positions: ["stream", "explore"],
+      targeting_automation: { advantage_audience: 0, individual_setting: { age: 0, device } }
+    };
+    const baseRequest = mocks.request.getMockImplementation()!;
+    mocks.request.mockImplementation(async (path: string, values?: Record<string, unknown>) => {
+      if (path.startsWith(`${campaign.id}?`)) return { ...campaign, account_id: "111", special_ad_categories: categories };
+      if (path.startsWith(`${template.id}?`)) return template;
+      return baseRequest(path, values);
+    });
+    await processBatchLaunch("client", "job");
+    await processBatchLaunch("client", "job");
+    const posts = mocks.request.mock.calls.filter(([path]) => path.endsWith("/adsets"));
+    expect(posts).toHaveLength(2);
+    expect(posts[0][1].execution_options).toEqual(["validate_only"]);
+    expect(posts[1][1].targeting).toEqual(posts[0][1].targeting);
+    expect(posts[1][1].targeting.instagram_positions).toEqual(["stream"]);
+    expect(posts[1][1].targeting.targeting_automation.individual_setting.device).toBe(expected);
+    expect(posts[1][1].targeting.targeting_automation.individual_setting.age).toBe(0);
+  });
+
+  it("creates and verifies disclosed creatives using the same transport as regular ads", async () => {
     row.payload.input.aiDisclosure = true;
     row.payload.input.productExtension = { catalogId: "12345", productSetId: "67890" };
     for (let i = 0; i < 8; i++) await processBatchLaunch("client", "job");
     expect(row.status).toBe("completed");
     expect(row.state.ads["ad-1"]).toMatchObject({ aiDisclosureVerified: true, catalogVerifiedFormat: "SA_COLLECTION" });
-    expect(mocks.request).toHaveBeenCalledWith("act_111/adcreatives", expect.objectContaining(metaAiDisclosureReadback), false, "v27.0");
-    expect(mocks.request).toHaveBeenCalledWith("200?fields=id,generative_asset_spec", undefined, false, "v27.0");
+    expect(mocks.request).toHaveBeenCalledWith("act_111/adcreatives", expect.objectContaining(metaAiDisclosureReadback));
+    expect(mocks.request).toHaveBeenCalledWith("200?fields=id,generative_asset_spec");
     expect(mocks.request).toHaveBeenCalledWith("act_111/ads", expect.objectContaining({ status: "ACTIVE" }));
   });
   it("does not create or activate ads when Meta has not saved the requested label", async () => {
@@ -228,7 +255,7 @@ describe("resumable paused batch worker", () => {
     await processBatchLaunch("client", "job");
     expect(mocks.request).toHaveBeenCalledWith("act_111/adcreatives", expect.objectContaining({
       ...metaAiDisclosureReadback, object_story_spec: expect.objectContaining({ video_data: expect.objectContaining({ video_id: "12345" }) })
-    }), false, "v27.0");
+    }));
     await processBatchLaunch("client", "job");
     expect(row.state.ads["ad-1"]).toMatchObject({ creativeId: "200", adId: "300", aiDisclosureVerified: true });
     expect(row.state.adsetId).toBe("100");

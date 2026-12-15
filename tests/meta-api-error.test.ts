@@ -8,7 +8,7 @@ import {
 
 function failure(overrides: Partial<MetaApiFailure> = {}): MetaApiFailure {
   return {
-    endpoint: "/v20.0/act_123/insights",
+    endpoint: "/v27.0/act_123/insights",
     message: "Invalid parameter",
     status: 400,
     code: 100,
@@ -27,8 +27,8 @@ describe("Meta API error handling", () => {
   });
 
   it("keeps access tokens out of request labels", () => {
-    expect(metaRequestLabel("https://graph.facebook.com/v20.0/act_123/insights?access_token=secret&breakdowns=age"))
-      .toBe("/v20.0/act_123/insights?breakdowns=age");
+    expect(metaRequestLabel("https://graph.facebook.com/v27.0/act_123/insights?access_token=secret&breakdowns=age"))
+      .toBe("/v27.0/act_123/insights?breakdowns=age");
   });
 
   it("preserves Meta diagnostics in the stored error message", () => {
