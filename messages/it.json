@@ -1146,7 +1146,7 @@
     "campaignNote": "Sono mostrate le campagne con dati sul rendimento nell’ultima importazione. Seleziona una campagna per vedere gli annunci.",
     "adsNote": "I totali includono solo i singoli annunci disponibili e possono differire dai totali della campagna.",
     "errors": {
-      "configuration": "Connessione MCC non configurata. Su Vercel servono ID MCC, token sviluppatore, ID client OAuth, client secret e refresh token.",
+      "configuration": "Verifica su Vercel il token sviluppatore, l’ID client OAuth, il client secret e il refresh token. Herb Ads rileva automaticamente il gestore clienti (MCC).",
       "oauth": "Google ha rifiutato l’accesso. Controlla le credenziali OAuth e il refresh token.",
       "access": "Accesso negato da Google. Verifica il token sviluppatore e i permessi MCC.",
       "quota": "Limite di richieste Google raggiunto. Riprova più tardi.",

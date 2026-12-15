@@ -88,6 +88,61 @@ describe("Google Ads", () => {
     expect(String(request.mock.calls[1][1]?.body)).not.toContain("secret");
   });
 
+  it("uses just four credentials and resolves the right MCC for both reports", async () => {
+    const db = database();
+    vi.stubEnv("GOOGLE_ADS_LOGIN_CUSTOMER_ID", undefined);
+    vi.stubEnv("GOOGLE_ADS_API_VERSION", undefined);
+    login();
+    request.mockResolvedValueOnce(json({ resourceNames: [
+      "customers/9991112222", "customers/1111111111", "customers/1111111111", "customers/invalid"
+    ] }));
+    request.mockResolvedValueOnce(json({ results: [{ customerClient: { ...account, id: "8888888888" } }] }));
+    list();
+    request.mockResolvedValueOnce(json({})).mockResolvedValueOnce(json({}));
+    await importGoogleAds(clientId, { customerId, days: 7, manager: "1111111111" });
+    const calls = request.mock.calls;
+    expect(calls[1][0]).toBe("https://googleads.googleapis.com/v26/customers:listAccessibleCustomers");
+    expect(calls[1][1]?.method).toBe("GET");
+    expect(calls[1][1]?.headers).not.toHaveProperty("login-customer-id");
+    expect(calls).toHaveLength(6);
+    for (const [url, options] of calls.slice(4)) {
+      expect(url).toContain(`/customers/${customerId}/googleAds:search`);
+      expect(options?.headers).toHaveProperty("login-customer-id", "9991112222");
+    }
+    expect(db.rpc).toHaveBeenCalledOnce();
+  });
+
+  it("deduplicates accounts across managers and tolerates one inaccessible root", async () => {
+    vi.stubEnv("GOOGLE_ADS_LOGIN_CUSTOMER_ID", "");
+    login();
+    request.mockResolvedValueOnce(json({ resourceNames: ["customers/1111111111", "customers/2222222222", "customers/3333333333"] }));
+    request.mockResolvedValueOnce(json({}, 403));
+    list();
+    list();
+    const google = await connectGoogleAds();
+    expect(await google.accounts()).toEqual([{ id: customerId, name: "Example", currency: "EUR", timeZone: "Europe/Berlin" }]);
+  });
+
+  it("does not expand access when an explicit MCC is misconfigured or denied", async () => {
+    vi.stubEnv("GOOGLE_ADS_LOGIN_CUSTOMER_ID", "bad-id");
+    expect(googleConfig()).toBeNull();
+    vi.stubEnv("GOOGLE_ADS_LOGIN_CUSTOMER_ID", "9991112222");
+    login();
+    request.mockResolvedValueOnce(json({}, 403));
+    const google = await connectGoogleAds();
+    await expect(google.accounts()).rejects.toThrow("access");
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("never imports an account without a verified MCC association", async () => {
+    const db = database();
+    vi.stubEnv("GOOGLE_ADS_LOGIN_CUSTOMER_ID", undefined);
+    login();
+    request.mockResolvedValueOnce(json({}));
+    await expect(importGoogleAds(clientId, { customerId, days: 1 })).rejects.toThrow("account");
+    expect(db.insert).not.toHaveBeenCalled();
+  });
+
   it("rejects a forged or revoked account before importing", async () => {
     const db = database();
     login();

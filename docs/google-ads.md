@@ -6,13 +6,14 @@ Die Zugangsdaten gelten für das Verwaltungskonto (MCC) der Agentur. Im [Vercel-
 
 | Variable | Wert |
 | --- | --- |
-| `GOOGLE_ADS_LOGIN_CUSTOMER_ID` | Zehnstellige Kundennummer des MCC, mit oder ohne Bindestriche |
 | `GOOGLE_ADS_DEVELOPER_TOKEN` | Developer Token aus dem API-Center mit Zugriff auf die gewünschten Konten |
 | `GOOGLE_ADS_CLIENT_ID` | Client-ID der OAuth-Anwendung mit aktivierter Google Ads API |
 | `GOOGLE_ADS_CLIENT_SECRET` | Client-Secret derselben OAuth-Anwendung |
 | `GOOGLE_ADS_REFRESH_TOKEN` | Refresh-Token dieser Anwendung für einen Nutzer mit MCC-Zugriff und dem Scope `https://www.googleapis.com/auth/adwords` |
 
-Die optionale Variable `GOOGLE_ADS_API_VERSION` überschreibt die Standardversion `v26`. Vor einem Versionswechsel die Abfragen für Konten, Kampagnen und Anzeigen prüfen. [Google Ads dokumentiert die Authentifizierung und die benötigten Header](https://developers.google.com/google-ads/api/rest/auth).
+Herb Ads ermittelt die für den OAuth-Nutzer direkt zugänglichen Verwaltungskonten automatisch. Die Auswahl enthält aktive Werbekonten aus allen erreichbaren MCC-Hierarchien. Mehrfach verknüpfte Konten erscheinen einmal. Vor jedem Import prüft der Server die Zuordnung erneut und setzt den [von Google benötigten Header](https://developers.google.com/google-ads/api/rest/auth) für das jeweilige MCC.
+
+Optional begrenzt `GOOGLE_ADS_LOGIN_CUSTOMER_ID` die Auswahl auf ein einziges MCC. Dafür die zehnstellige Kundennummer mit oder ohne Bindestriche eintragen. Ohne diese Einschränkung sollte der OAuth-Nutzer nur Zugriff auf freigegebene Agenturkonten haben. Die optionale Variable `GOOGLE_ADS_API_VERSION` überschreibt die Standardversion `v26`.
 
 Die [Supabase-Migration](../supabase/migrations/20261214102939_google_ads_import.sql) legt Tabellen und Funktionen mit Zugriff für die serverseitige Service-Rolle an. Die App speichert dort keine Google-Zugangsdaten. Angemeldete Mitarbeiter mit Zugang zur internen App können die aktiven Werbekonten des MCC auswählen.
 
