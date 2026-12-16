@@ -7,7 +7,9 @@ import { downloadBatchImage } from "@/lib/batch-launch-drive";
 import { MAX_IMAGE_EDGE, MAX_IMAGE_PIXELS, MAX_META_IMAGE_BYTES } from "@/lib/batch-media-limits";
 import type { BatchMediaFile } from "@/lib/batch-launch-types";
 
-export async function prepareBatchImage(file: BatchMediaFile, clientId?: string) {
+export async function prepareBatchImage(file: BatchMediaFile, clientId?: string, legacyResize = false) {
+  if (!legacyResize && file.size > MAX_META_IMAGE_BYTES)
+    throw new Error(`Originalbild über 28 MB. Bitte kleiner exportieren. Keine automatische Skalierung. Datei: ${file.path}`);
   const directory = await mkdtemp(join(tmpdir(), "herbads-meta-image-"));
   const source = join(directory, "source");
   try {
@@ -40,9 +42,10 @@ export async function prepareBatchImage(file: BatchMediaFile, clientId?: string)
       throw new Error(`Kein gueltiges statisches JPEG-/PNG-Bild: ${file.path}`);
     if (metadata.width * metadata.height > MAX_IMAGE_PIXELS)
       throw new Error(`Bildaufloesung zu gross: ${file.path}. Maximal 100 Megapixel.`);
-    if (file.size <= MAX_META_IMAGE_BYTES && Math.max(metadata.width, metadata.height) <= MAX_IMAGE_EDGE)
-      return { bytes: await readFile(source), name: file.name };
+    if (!legacyResize || (file.size <= MAX_META_IMAGE_BYTES && Math.max(metadata.width, metadata.height) <= MAX_IMAGE_EDGE))
+      return { bytes: await readFile(source), name: file.name, size: metadata.autoOrient };
 
+    // Only jobs queued before the original-media setting retain the old upload policy.
     const deadline = Date.now() + 20_000;
     // Preserve the whole motif and transparency; never crop or enlarge the Drive original.
     for (const edge of [MAX_IMAGE_EDGE, 3200, 2560]) {
@@ -54,10 +57,10 @@ export async function prepareBatchImage(file: BatchMediaFile, clientId?: string)
         .toColourspace("srgb")
         .timeout({ seconds });
       const transparent = Boolean(metadata.hasAlpha);
-      const bytes = await (
+      const { data: bytes, info } = await (
         transparent ? pipeline.png({ compressionLevel: 6 }) : pipeline.jpeg({ quality: 92, chromaSubsampling: "4:4:4" })
       )
-        .toBuffer()
+        .toBuffer({ resolveWithObject: true })
         .catch((cause: unknown) => {
           throw new Error(
             `Bild konnte nicht fuer Meta vorbereitet werden: ${file.path}. Bitte den Bildexport pruefen.`,
@@ -65,7 +68,11 @@ export async function prepareBatchImage(file: BatchMediaFile, clientId?: string)
           );
         });
       if (bytes.length <= MAX_META_IMAGE_BYTES)
-        return { bytes, name: `${file.name.replace(/\.(jpe?g|png)$/i, "")}.${transparent ? "png" : "jpg"}` };
+        return {
+          bytes,
+          name: `${file.name.replace(/\.(jpe?g|png)$/i, "")}.${transparent ? "png" : "jpg"}`,
+          size: { width: info.width, height: info.height }
+        };
     }
     throw new Error(`Bild konnte nicht rechtzeitig auf Upload-Groesse verkleinert werden: ${file.path}`);
   } finally {

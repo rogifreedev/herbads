@@ -488,6 +488,10 @@ async function main() {
     assert(await pausedButton.isEnabled());
     assert.equal(catalogRequests, 0, "Disabled product extensions do not slow initial loading");
     assert(!(await page.locator("#launch-ai-disclosure").isChecked()), "AI media disclosure is opt-in");
+    const originals = page.locator("#launch-original-media");
+    assert(await originals.isChecked(), "Original Drive media is the default");
+    assert(await page.locator("#launch-catalog-enabled").isDisabled());
+    await originals.uncheck();
     catalogWarnings = ["ownedCatalogsUnavailable", "sharedCatalogsUnavailable"];
     await page.locator("#launch-catalog-enabled").check();
     assert(await pausedButton.isDisabled(), "Catalog opt-in requires both selections");
@@ -527,6 +531,7 @@ async function main() {
     await page.getByText("Test-Katalogzugriff fehlt", { exact: true }).waitFor();
     assert(await pausedButton.isDisabled());
     await page.locator("#launch-catalog-enabled").uncheck();
+    assert(await originals.isEnabled());
     assert(await pausedButton.isEnabled(), "Turning off catalog products unblocks an ordinary ad");
     failCatalogs = false;
     catalogWarnings = [];
@@ -661,9 +666,19 @@ async function main() {
     await page.locator("#language-search").fill("Deu");
     await page.getByRole("button", { name: "Deutsch", exact: true }).click();
     await page.locator("#preset-name").fill("DACH Standard");
+    const placementMode = (mode) => page.locator(`input[name="placement-mode"][value="${mode}"]`);
+    assert(await placementMode("advantage").isChecked(), "Advantage+ is the default even after choosing a template");
+    await placementMode("reference").check();
+    await placementMode("manual").check();
+    await page.locator('input[value="threads.threads_stream"]').check();
+    await page.locator('input[value="instagram.stream"]').uncheck();
+    assert(await page.locator('#launch-blockers a[href="#launch-placements"]').isVisible());
+    assert(await page.getByRole("button", { name: "Vorlage speichern", exact: true }).isDisabled());
+    await page.locator('input[value="instagram.stream"]').check();
     await page.getByRole("button", { name: "Vorlage speichern", exact: true }).click();
     await page.locator('#launch-preset option[value="preset-1"]').waitFor({ state: "attached" });
     const mediaBeforeSwitch = mediaRequests;
+    await originals.uncheck();
     await page.locator("#launch-catalog-enabled").check();
     await page.locator("#launch-ai-disclosure").check();
     delayAccountB = true;
@@ -674,6 +689,8 @@ async function main() {
         document.querySelectorAll("#launch-preset option").length === 1
     );
     assert(!(await page.locator("#launch-catalog-enabled").isChecked()), "Account switch resets catalog opt-in");
+    assert(await originals.isChecked(), "Account switch restores original media policy");
+    assert(await placementMode("advantage").isChecked(), "Manual choices must not leak across accounts");
     assert(!(await page.locator("#launch-ai-disclosure").isChecked()), "Account switch resets AI media disclosure");
     await page.locator("#launch-template").click();
     assert.equal(await page.getByRole("group", { name: "Favorisierte Adsets", exact: true }).count(), 0);
@@ -694,6 +711,10 @@ async function main() {
     assert.equal(mediaRequests, mediaBeforeSwitch, "Account switching must not reload Drive or redo matching");
     await page.locator("#launch-preset").selectOption("preset-1");
     assert.equal(await page.locator("#launch-budget").inputValue(), "60");
+    assert(await placementMode("manual").isChecked(), "Presets restore manual placements");
+    assert(await page.locator('input[value="threads.threads_stream"]').isChecked());
+    await placementMode("advantage").check();
+    console.log("PASS Advantage+ default, manual placement checks, account reset and saved selection");
     await page.locator("#launch-campaign").selectOption("790");
     assert.equal(await page.locator("#launch-budget").count(), 0, "CBO has no adset budget input");
     const campaignBudget = page.locator("#launch-campaign-budget");
@@ -805,15 +826,20 @@ async function main() {
       await search.press("Escape");
     }
     await page.getByText("1 pausiertes Adset · 1 aktive Anzeigen · 2 Mediendateien", { exact: true }).waitFor();
+    await originals.uncheck();
     await page.locator("#launch-catalog-enabled").check();
+    assert(await originals.isDisabled(), "Catalog and original-only modes are mutually exclusive");
     await page.locator('#launch-catalog-id option[value="100"]').waitFor({ state: "attached" });
     await page.locator("#launch-catalog-id").selectOption("100");
     await page.locator('#launch-product-set-id option[value="101"]').waitFor({ state: "attached" });
     await page.locator("#launch-product-set-id").selectOption("101");
     await page.getByRole("button", { name: "Mit pausiertem Adset erstellen", exact: true }).click();
     await page.getByText("Test-Unterbrechung", { exact: true }).waitFor();
+    assert.equal(submitted.settings.placements.mode, "manual");
+    assert(submitted.settings.placements.positions.includes("threads.threads_stream"));
     assert.equal(submitted.groups.length, 1);
     assert.deepEqual(submitted.productExtension, { catalogId: "100", productSetId: "101" });
+    assert.equal(submitted.originalMediaOnly, false);
     assert.equal(submitted.aiDisclosure, false);
     assert.equal(submitted.name, expectedName);
     assert.equal(submitted.groups[0].storyFileId, "story");
@@ -891,6 +917,8 @@ async function main() {
     await page.getByText("Aktiviert", { exact: true }).first().waitFor();
     assert.equal(submitted.activate, true);
     assert.equal(submitted.settings.dailyBudget, "", "CBO creation does not require an adset budget");
+    assert.equal(submitted.settings.placements.mode, "advantage");
+    assert.equal(submitted.originalMediaOnly, true);
     assert.deepEqual(submitted.activationBudget, { dailyBudget: 10000, lifetimeBudget: 0 });
     assert.equal(creationRequests, 2);
     job = null;
@@ -1543,6 +1571,12 @@ async function main() {
     const variantRequestId = new URL(page.url()).searchParams.get("requestId");
     assert(variantRequestId, "Server assigns a stable request key before showing the form");
     assert(await page.locator("#launch-account").isDisabled(), "A version retains the source account");
+    assert(await placementMode("advantage").isVisible(), "Variants expose placements above the source details");
+    assert(await placementMode("advantage").isChecked(), "Variants of older batches default to Advantage+");
+    await placementMode("manual").check();
+    assert(await page.locator('input[value="facebook.feed"]').isEnabled());
+    await placementMode("reference").check();
+    await placementMode("advantage").check();
     assert(await page.locator("#launch-ai-disclosure").isChecked(), "A version preserves the source disclosure");
     assert.equal(await page.locator("#launch-budget").inputValue(), "83");
     assert.equal(await page.locator("#launch-text-5").inputValue(), variantCopy.primaryTexts[4]);
@@ -1568,6 +1602,7 @@ async function main() {
     assert.equal(submitted.sourceJobId, sourceId);
     assert.equal(submitted.aiDisclosure, true);
     assert.equal(submitted.requestId, variantRequestId);
+    assert.deepEqual(submitted.settings.placements, { mode: "advantage" });
     assert.equal(submitted.activate, false);
     assert.equal(submitted.copy.landingUrl, "https://example.com/new-landing");
     assert.equal(submitted.copy.primaryTexts[4], "Neuer Text 5");

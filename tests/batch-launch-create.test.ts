@@ -141,6 +141,28 @@ afterEach(() => {
 });
 
 describe("batch creation defaults", () => {
+  it("snapshots original media by default and rejects conflicting or invalid flags", async () => {
+    await expect(createBatchLaunch("client", { ...launchInput, originalMediaOnly: "false" as never })).rejects.toThrow(/Originalmedien/);
+    await expect(createBatchLaunch("client", { ...launchInput, originalMediaOnly: true,
+      productExtension: { catalogId: "123", productSetId: "456" } })).rejects.toThrow(/Katalog/);
+    expect(mocks.insert).not.toHaveBeenCalled();
+    await createBatchLaunch("client", launchInput);
+    expect(mocks.insert.mock.calls[0][0].payload.input.originalMediaOnly).toBe(true);
+  });
+  it.each([true, false])("blocks oversized images before queueing even with original media set to %s", async (originalMediaOnly) => {
+    mocks.media.mockResolvedValue({ files: [{ ...feed, size: 28_000_001 }] });
+    await expect(createBatchLaunch("client", { ...launchInput, originalMediaOnly })).rejects.toThrow(/28 MB/);
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+  it("stores manual placements with the account preset and reuses them in the queued job", async () => {
+    const settings = { ...launchInput.settings, placements: { mode: "manual" as const, positions: ["facebook.feed" as const] } };
+    await saveLaunchPreset("client", "account", { ...settings, id: "", name: "Feed" });
+    expect(mocks.insert.mock.calls[0][0].settings.placements).toEqual(settings.placements);
+    await createBatchLaunch("client", { ...launchInput, settings });
+    const queued = mocks.insert.mock.calls[1][0].payload;
+    expect(queued.input.settings.placements).toEqual(settings.placements);
+    expect(queued.adsetPayload.targeting).toMatchObject({ publisher_platforms: ["facebook"], facebook_positions: ["feed"] });
+  });
   it.each([true, false])("persists the selected AI disclosure value (%s)", async (aiDisclosure) => {
     await createBatchLaunch("client", { ...launchInput, aiDisclosure });
     expect(mocks.insert.mock.calls[0][0].payload.input.aiDisclosure).toBe(aiDisclosure);
@@ -195,11 +217,14 @@ describe("batch creation defaults", () => {
   it("normalizes synchronized targeting and leaves live validation to the queue worker", async () => {
     const raw = {
       ...template,
-      targeting: { ...template.targeting, age_min: 40, age_range: [18, 65] }
+      targeting: { ...template.targeting, age_min: 40, age_range: [18, 65], publisher_platforms: ["facebook"], facebook_positions: ["feed"] }
     };
     storedTemplate = raw;
     await createBatchLaunch("client", launchInput);
     const queued = mocks.insert.mock.calls[0][0].payload.adsetPayload;
+    expect(mocks.insert.mock.calls[0][0].payload.input.settings.placements).toEqual({ mode: "advantage" });
+    expect(queued.targeting).not.toHaveProperty("publisher_platforms");
+    expect(queued.targeting).not.toHaveProperty("facebook_positions");
     expect(queued.targeting).not.toHaveProperty("age_range");
     expect(queued.targeting).toMatchObject({ age_min: 40, age_max: 65, targeting_automation: { advantage_audience: 0 } });
     expect(queued.status).toBe("PAUSED");

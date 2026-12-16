@@ -11,6 +11,7 @@ export function originalBatchGroups(groups: BatchAdGroup[], expanded: boolean): 
       name: expanded && group.description ? group.name.replace(/ - D\d+$/, "") : group.name,
       primaryText: group.primaryText,
       matchMethod: group.matchMethod,
+      squareCropPosition: group.squareCropPosition,
       feedFileId: group.feedFileId,
       storyFileId: group.storyFileId
     }];

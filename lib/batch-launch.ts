@@ -1,4 +1,6 @@
 import "server-only";
+import { defaultPlacements } from "@/lib/batch-placements";
+import { exceedsOriginalImageLimit } from "@/lib/batch-media-limits";
 import { BATCH_CACHE_TAGS, expireCacheTags } from "@/lib/cache-tags";
 import { normalizeBatchCopy } from "@/lib/batch-launch-copy";
 import { validateAiDisclosure } from "@/lib/batch-ai-disclosure";
@@ -105,6 +107,7 @@ export function mapLaunchJob(row: BatchLaunchJobRow): BatchLaunchJob {
       ? {
           retryDraft: {
             aiDisclosure: row.payload.input.aiDisclosure,
+            originalMediaOnly: row.payload.input.originalMediaOnly,
             productExtension: row.payload.input.productExtension,
             ...savedDestination(row.payload),
             campaignId: row.payload.input.campaignId,
@@ -220,7 +223,10 @@ export async function saveLaunchPreset(clientId: string, accountId: string, inpu
   const db = createSupabaseServiceRoleClient();
   const row = {
     name: input.name.trim(),
-    settings: { dailyBudget: input.dailyBudget, countries: [...new Set(input.countries)], locales: input.locales }
+    settings: {
+      dailyBudget: input.dailyBudget, countries: [...new Set(input.countries)], locales: input.locales,
+      placements: input.placements ?? defaultPlacements
+    }
   };
   const query = input.id
     ? db.from("batch_launch_presets").update(row).eq("id", input.id).eq("ad_account_id", accountId)
@@ -513,6 +519,12 @@ export async function createBatchLaunch(clientId: string, input: BatchLaunchInpu
     throw new Error("Ungueltiges Meta Lead-Formular.");
   validateProductExtension(input.productExtension);
   validateAiDisclosure(input.aiDisclosure);
+  if (input.originalMediaOnly !== undefined && typeof input.originalMediaOnly !== "boolean")
+    throw new Error("Ungültige Auswahl für Originalmedien.");
+  if (input.originalMediaOnly && input.productExtension)
+    throw new Error("Katalogartikel sind mit reinen Drive-Medien nicht kombinierbar.");
+  // Keep explicit catalog requests from older clients working. Snapshot the policy for retries.
+  input = { ...input, originalMediaOnly: input.originalMediaOnly ?? !input.productExtension };
   let variantSource: BatchLaunchJobRow | undefined;
   if (input.sourceJobId || input.requestId) {
     if (!isBatchUuid(input.sourceJobId) || !isBatchUuid(input.requestId))
@@ -581,11 +593,15 @@ export async function createBatchLaunch(clientId: string, input: BatchLaunchInpu
     ? await resolveWebsiteConversion(account.meta_account_id, stored.templates) : null;
   const media = await listBatchMedia(input.folderId, clientId);
   const files = validateGroups(input.groups, media.files);
+  const oversized = files.find(exceedsOriginalImageLimit);
+  if (oversized)
+    throw new Error(`Bitte das Bild mit maximal 28 MB und 100 Megapixeln exportieren. HerbAds skaliert nicht. Datei: ${oversized.path}`);
   const sourceGroups = structuredClone(input.groups);
   input = { ...input, groups: expandBatchDescriptionVariants(input.groups, input.copy) };
   validateLaunchActivation(input.activate, campaign, input.activationBudget);
   const adsetPayload = buildAdSetPayload(input.name, campaign, template, input.settings, account.currency,
     { destinationMode, pageId: input.copy.pageId, websiteConversion });
+  input = { ...input, settings: { ...input.settings, placements: input.settings.placements ?? defaultPlacements } };
   if (input.productExtension && !supportsProductExtension(campaign.objective, adsetPayload.destination_type))
     throw new Error("Katalogartikel benoetigen eine Sales- oder Traffic-Kampagne mit Website-Ziel.");
   await validateLiveBatchProductExtension(account.meta_account_id, input.productExtension);
@@ -720,6 +736,7 @@ export async function getBatchVariantDraft(clientId: string, folderId: string, s
     settings: source.payload.input.settings, copy: normalizeBatchCopy(source.payload.input.copy),
     productExtension: source.payload.input.productExtension,
     aiDisclosure: source.payload.input.aiDisclosure,
+    originalMediaOnly: source.payload.input.originalMediaOnly,
     ...savedDestination(source.payload),
     groups: source.payload.sourceGroups ?? originalBatchGroups(source.payload.input.groups, Boolean(source.payload.descriptionVariantsExpanded)),
     files: source.payload.files

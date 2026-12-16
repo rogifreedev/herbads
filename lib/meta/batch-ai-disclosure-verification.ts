@@ -24,7 +24,7 @@ export async function inspectBatchAiDisclosure(clientId: string, jobId: string, 
     })) throw new Error("Die Medien sind noch nicht vollstaendig bei Meta vorhanden.");
     try {
       const response = await metaLaunchRequest<{ success?: boolean }>(`act_${accountId}/adcreatives`, {
-        ...buildCreativePayload(group, files, job.state.media, input.copy, creativeDestination, input.productExtension, input.aiDisclosure),
+        ...buildCreativePayload(group, files, job.state.media, input.copy, creativeDestination, input.productExtension, input.aiDisclosure, input.originalMediaOnly === true),
         // Never allow this diagnostic to create or activate an object.
         execution_options: ["validate_only"]
       });

@@ -1,4 +1,5 @@
 import { normalizeBatchCopy } from "@/lib/batch-launch-copy";
+import { placementIssue, type BatchPlacements } from "@/lib/batch-placements";
 import { budgetMinorUnits, normalizeBatchCurrency } from "@/lib/batch-launch-plan";
 import type { BatchDestinationMode, BatchLaunchCopy, BatchLaunchIdentities } from "@/lib/batch-launch-types";
 
@@ -16,8 +17,13 @@ export const batchLaunchBlockerTargets = {
   campaign: "launch-campaign",
   template: "launch-template",
   media: "launch-media",
+  imageTooLarge: "launch-media",
   matching: "launch-matching-review",
   countries: "country-search",
+  invalidPlacements: "launch-placements",
+  facebookRequired: "launch-placements",
+  facebookFeedRequired: "launch-placements",
+  threadsRequiresFeed: "launch-placements",
   primaryText: "launch-text",
   headline: "launch-headline",
   page: "launch-pageId",
@@ -36,6 +42,7 @@ type Readiness = {
   productExtensionSupported?: boolean;
   metaConfigured: boolean;
   mediaReady: boolean;
+  imageTooLarge?: boolean;
   mediaError?: string;
   optionsLoading: boolean;
   optionsError?: string;
@@ -46,6 +53,7 @@ type Readiness = {
   adCount: number;
   unreviewedMatching: boolean;
   countries: readonly string[];
+  placements?: BatchPlacements;
   copy: BatchLaunchCopy;
   campaignBudget: boolean;
   dailyBudget: string;
@@ -75,8 +83,11 @@ export function getBatchLaunchBlockers(value: Readiness) {
   if (!value.hasActiveCampaign) reasons.push("campaign");
   if (!value.hasTemplate) reasons.push("template");
   if (value.mediaReady && !value.adCount) reasons.push("media");
+  if (value.imageTooLarge) reasons.push("imageTooLarge");
   if (value.unreviewedMatching) reasons.push("matching");
   if (!value.countries.length) reasons.push("countries");
+  const issue = placementIssue(value.placements);
+  if (issue) reasons.push(issue);
   const copy = normalizeBatchCopy(value.copy);
   if (!copy.primaryText) reasons.push("primaryText");
   if (!copy.headline) reasons.push("headline");

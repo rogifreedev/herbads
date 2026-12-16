@@ -5,12 +5,14 @@ import { getBatchLaunchJob, mapLaunchJob, type BatchLaunchJobRow } from "@/lib/b
 import { downloadBatchMedia } from "@/lib/batch-launch-drive";
 import { isRetryableDriveDownloadError } from "@/lib/batch-drive-download";
 import { prepareBatchImage } from "@/lib/batch-image-upload";
+import { ORIGINAL_MEDIA_FIELDS, verifyOriginalMedia, type OriginalMediaReadback } from "@/lib/batch-original-media";
 import {
   buildCreativePayload,
   expandBatchDescriptionVariants,
   extractLeadFormIdFromCreative,
   isLeadCampaignObjective,
   normalizeBatchPlacements,
+  squareCropForFeed,
   validateLaunchActivation
 } from "@/lib/batch-launch-plan";
 import { AI_DISCLOSURE_CREATIVE_FIELDS, hasAiDisclosure, type MetaAiDisclosureCreative } from "@/lib/batch-ai-disclosure";
@@ -211,14 +213,21 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
         state.step = "upload";
         const media = (state.media[nextFile.id] ??= {});
         if (nextFile.kind === "image") {
-          const image = await prepareBatchImage(nextFile, clientId);
-          const result = await metaLaunchRequest<{ images?: Record<string, { hash?: string }> }>(
+          const image = await prepareBatchImage(nextFile, clientId, input.originalMediaOnly === undefined);
+          const result = await metaLaunchRequest<{ images?: Record<string, {
+            hash?: string; width?: number; height?: number; original_width?: number; original_height?: number
+          }> }>(
             `${metaAccountId}/adimages`,
             { bytes: image.bytes.toString("base64"), name: image.name }
           );
-          const hash = Object.values(result.images ?? {})[0]?.hash;
-          if (!hash) throw new Error("Meta hat keinen Bild-Hash geliefert.");
-          media.imageHash = hash;
+          const asset = Object.values(result.images ?? {})[0];
+          if (!asset?.hash) throw new Error("Meta hat keinen Bild-Hash geliefert.");
+          if (input.originalMediaOnly && (
+            [asset.width, asset.original_width].some((n) => n != null && Number(n) !== image.size.width) ||
+            [asset.height, asset.original_height].some((n) => n != null && Number(n) !== image.size.height)
+          )) throw new Error(`Meta meldet eine abweichende Bildgröße für ${nextFile.name}. Upload angehalten.`);
+          media.imageHash = asset.hash;
+          media.imageSize = image.size;
         } else if (!media.videoId) {
           const result = await metaLaunchRequest<{
             video_id: string;
@@ -286,6 +295,7 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
         }
       } else {
         const group = input.groups.find((item) => !state.ads[item.id]?.adId ||
+          (input.originalMediaOnly && !state.ads[item.id]?.originalMediaVerified) ||
           (input.productExtension && state.ads[item.id]?.catalogVerifiedFormat !== "SA_COLLECTION") ||
           (input.aiDisclosure && !state.ads[item.id]?.aiDisclosureVerified) ||
           (payload.creativeDestination?.type === "ON_AD" && !state.ads[item.id]?.leadFormVerified));
@@ -296,12 +306,23 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
             ad.creativeId = await createObject(
               `creative:${group.id}`,
               `${metaAccountId}/adcreatives`,
-              buildCreativePayload(group, files, state.media, input.copy, payload.creativeDestination, input.productExtension, input.aiDisclosure)
+              buildCreativePayload(group, files, state.media, input.copy, payload.creativeDestination, input.productExtension, input.aiDisclosure, input.originalMediaOnly === true)
             );
           } else {
             state.step = "ad";
+            let checked: (OriginalMediaReadback & MetaAiDisclosureCreative) | undefined;
+            if (input.originalMediaOnly && !ad.originalMediaVerified) {
+              const fields = ORIGINAL_MEDIA_FIELDS + (input.aiDisclosure ? ",generative_asset_spec" : "");
+              checked = await metaLaunchRequest<OriginalMediaReadback & MetaAiDisclosureCreative>(
+                `${ad.creativeId}?fields=${fields}`
+              );
+              const feed = files.find((file) => file.id === group.feedFileId);
+              const crop = feed && squareCropForFeed(feed, group.squareCropPosition, state.media[feed.id].imageSize);
+              verifyOriginalMedia(checked, ad.creativeId, group, state.media, crop);
+              ad.originalMediaVerified = true;
+            }
             if (input.aiDisclosure && !ad.aiDisclosureVerified) {
-              const creative = await metaLaunchRequest<MetaAiDisclosureCreative>(
+              const creative = checked ?? await metaLaunchRequest<MetaAiDisclosureCreative>(
                 `${ad.creativeId}?fields=${AI_DISCLOSURE_CREATIVE_FIELDS}`
               );
               if (!hasAiDisclosure(creative))
@@ -319,7 +340,7 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
             }
             if (payload.creativeDestination?.type === "ON_AD" && !ad.leadFormVerified) {
               // Never create an ad unless Meta confirms the creative opens the selected Instant Form.
-              const creative = await metaLaunchRequest<Record<string, unknown>>(
+              const creative = checked ?? await metaLaunchRequest<Record<string, unknown>>(
                 `${ad.creativeId}?fields=id,object_story_spec,asset_feed_spec`
               );
               if (extractLeadFormIdFromCreative(creative) !== payload.creativeDestination.leadFormId)
@@ -475,7 +496,7 @@ async function storeCreatedBatch(job: BatchLaunchJobRow) {
           landing_url: input.copy.landingUrl,
           thumbnail_url: media.thumbnailUrl ?? file.thumbnailUrl,
           video_id: media.videoId ?? null,
-          raw: buildCreativePayload(group, payload.files, state.media, input.copy, payload.creativeDestination, input.productExtension, input.aiDisclosure)
+          raw: buildCreativePayload(group, payload.files, state.media, input.copy, payload.creativeDestination, input.productExtension, input.aiDisclosure, input.originalMediaOnly === true)
         },
         { onConflict: "ad_account_id,meta_creative_id" }
       )

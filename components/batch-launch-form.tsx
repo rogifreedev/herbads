@@ -4,6 +4,9 @@ import Image from "next/image";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
+import { BatchPlacementPicker } from "@/components/batch-placement-picker";
+import { defaultPlacements, placementIssue, type BatchPlacements } from "@/lib/batch-placements";
+import { exceedsOriginalImageLimit } from "@/lib/batch-media-limits";
 import {
   ArrowLeft,
   Copy,
@@ -58,6 +61,7 @@ import {
   isLeadCampaignObjective,
   normalizeBatchCurrency,
   groupBatchMedia,
+  squareCropForFeed,
   sameCountrySelection,
   settingsFromAdset
 } from "@/lib/batch-launch-plan";
@@ -175,6 +179,7 @@ export function BatchLaunchForm({
   const [leadFormId, setLeadFormId] = useState(variantDraft?.leadFormId ?? "");
   const [leadFormsLoading, setLeadFormsLoading] = useState(false);
   const [aiDisclosure, setAiDisclosure] = useState(false);
+  const [originalMediaOnly, setOriginalMediaOnly] = useState(true);
   const [catalogReady, setCatalogReady] = useState(false);
   const [confirmActivation, setConfirmActivation] = useState(false);
   const [identityState, setIdentityState] = useState<{
@@ -218,6 +223,7 @@ export function BatchLaunchForm({
   const [reviewedMatching, setReviewedMatching] = useState("");
   const [presetId, setPresetId] = useState("");
   const [presetName, setPresetName] = useState("");
+  const [placements, setPlacements] = useState<BatchPlacements>(defaultPlacements);
   const [dailyBudget, setDailyBudget] = useState("");
   const [countries, setCountries] = useState<string[]>([]);
   const [countrySearch, setCountrySearch] = useState("");
@@ -270,6 +276,7 @@ export function BatchLaunchForm({
         copyEdits.current = 0;
         setActivate(false);
         setProductExtension(variantDraft?.productExtension);
+        setOriginalMediaOnly(variantDraft?.originalMediaOnly ?? !variantDraft?.productExtension);
         setDestinationOverride(variantDraft?.destinationMode ?? null);
         setLeadFormId(variantDraft?.leadFormId ?? "");
         setAiDisclosure(variantDraft?.aiDisclosure === true);
@@ -278,6 +285,7 @@ export function BatchLaunchForm({
         setPresetId("");
         setPresetName("");
         setDailyBudget(variantDraft?.settings.dailyBudget ?? "");
+        setPlacements(variantDraft?.settings.placements ?? defaultPlacements);
         setCountries(variantDraft?.settings.countries ?? []);
         setCustomLocales(variantDraft?.settings.locales ?? []);
         setLocaleTemplateId("");
@@ -487,6 +495,7 @@ export function BatchLaunchForm({
     currency ? new Intl.NumberFormat(locale, { style: "currency", currency }).format(value) : "";
   const suggestion = context?.suggestions.find((item) => item.id === suggestionId);
   const assigned = new Set(groups.flatMap((group) => [group.feedFileId, group.storyFileId]).filter(Boolean));
+  const oversizedImages = context?.files.filter((file) => assigned.has(file.id) && exceedsOriginalImageLimit(file)) ?? [];
   const plannedAds = expandBatchDescriptionVariants(groups, copy);
   const unused = context?.files.filter((file) => !assigned.has(file.id)) ?? [];
   const displayNames = new Intl.DisplayNames([locale], { type: "region" });
@@ -532,6 +541,7 @@ export function BatchLaunchForm({
   const blockers = getBatchLaunchBlockers({
     metaConfigured: Boolean(context?.metaConfigured),
     mediaReady: Boolean(media),
+    imageTooLarge: oversizedImages.length > 0,
     mediaError,
     optionsLoading,
     optionsError,
@@ -541,6 +551,7 @@ export function BatchLaunchForm({
     hasTemplate: Boolean(template),
     adCount: groups.length,
     unreviewedMatching,
+    placements,
     countries,
     copy,
     campaignBudget,
@@ -692,6 +703,7 @@ export function BatchLaunchForm({
     setPresetName(preset?.name ?? "");
     if (preset) {
       setDailyBudget(preset.dailyBudget);
+      setPlacements(preset.placements ?? defaultPlacements);
       setCountries(preset.countries);
       setLocales(preset.locales);
     }
@@ -706,7 +718,7 @@ export function BatchLaunchForm({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           accountId: context.accountId,
-          preset: { id: asNew ? "" : presetId, name: presetName, dailyBudget, countries, locales: namedLocales }
+          preset: { id: asNew ? "" : presetId, name: presetName, dailyBudget, countries, locales: namedLocales, placements }
         })
       });
       setContext((current) =>
@@ -746,11 +758,15 @@ export function BatchLaunchForm({
     setGroups((current) =>
       current
         .map((group) => {
-          if (group.id === groupId) return { ...group, [slot]: fileId || null, matchMethod: undefined };
+          if (group.id === groupId) return {
+            ...group, [slot]: fileId || null, matchMethod: undefined,
+            squareCropPosition: slot === "feedFileId" ? undefined : group.squareCropPosition
+          };
           return {
             ...group,
             matchMethod: group.feedFileId === fileId || group.storyFileId === fileId ? undefined : group.matchMethod,
             feedFileId: group.feedFileId === fileId ? null : group.feedFileId,
+            squareCropPosition: group.feedFileId === fileId ? undefined : group.squareCropPosition,
             storyFileId: group.storyFileId === fileId ? null : group.storyFileId
           };
         })
@@ -781,11 +797,12 @@ export function BatchLaunchForm({
           campaignId,
           templateId,
           name,
-          settings: { dailyBudget, countries, locales: namedLocales },
+          settings: { dailyBudget, countries, locales: namedLocales, placements },
           copy: effectiveDestinationMode === "ON_AD" ? { ...copy, landingUrl: "" } : copy,
           destinationMode: effectiveDestinationMode,
           ...(effectiveDestinationMode === "ON_AD" ? { leadFormId } : {}),
           productExtension,
+          originalMediaOnly,
           aiDisclosure,
           groups
         })
@@ -821,10 +838,13 @@ export function BatchLaunchForm({
     setCampaignId(draft.campaignId);
     setTemplateId(draft.templateId);
     setDailyBudget(draft.settings.dailyBudget);
+    // Cancelled launches from before the picker inherited the reference.
+    setPlacements(draft.settings.placements ?? { mode: "reference" });
     setCountries(draft.settings.countries);
     setLocales(draft.settings.locales);
     setCopy(copyFields(draft.copy));
     setProductExtension(draft.productExtension);
+    setOriginalMediaOnly(draft.originalMediaOnly ?? !draft.productExtension);
     setDestinationOverride(draft.destinationMode ?? null);
     setLeadFormId(draft.leadFormId ?? "");
     setAiDisclosure(draft.aiDisclosure === true);
@@ -1027,6 +1047,7 @@ export function BatchLaunchForm({
               disabled={locked}
               className="min-w-0 space-y-6 disabled:opacity-60"
             >
+              <BatchPlacementPicker value={placements} onChange={setPlacements} />
               {variantDraft ? (
                 <div className="grid gap-4 border-b border-border pb-5 sm:grid-cols-2">
                   <div className="min-w-0"><p className="text-sm text-muted-foreground">{t("variantSource")}</p>
@@ -1361,7 +1382,7 @@ export function BatchLaunchForm({
                   </div>
                   <Button
                     variant="outline"
-                    disabled={!presetName.trim() || !countries.length || !currency}
+                    disabled={!presetName.trim() || !countries.length || !currency || Boolean(placementIssue(placements))}
                     onClick={() => savePreset()}
                   >
                     <Save className="mr-2 h-4 w-4" />
@@ -1372,6 +1393,7 @@ export function BatchLaunchForm({
                       <Button
                         variant="outline"
                         title={t("saveAsNew")}
+                        disabled={!presetName.trim() || !countries.length || !currency || Boolean(placementIssue(placements))}
                         aria-label={t("saveAsNew")}
                         size="icon"
                         onClick={() => savePreset(true)}
@@ -1502,10 +1524,25 @@ export function BatchLaunchForm({
                 onLeadFormChange={setLeadFormId}
                 onLoadingChange={setLeadFormsLoading}
               />
+              <section className="space-y-2 border-b border-border pb-6">
+                <Label htmlFor="launch-original-media" className="flex items-start gap-3 text-base leading-6">
+                  <input id="launch-original-media" type="checkbox" checked={originalMediaOnly}
+                    className="mt-1 h-4 w-4 shrink-0 accent-primary" disabled={Boolean(productExtension)}
+                    aria-describedby="original-media-note" onChange={(event) => setOriginalMediaOnly(event.target.checked)} />
+                  {t("originalMedia.label")}
+                </Label>
+                <div id="original-media-note" className="space-y-1 pl-7 text-sm text-muted-foreground">
+                  <p>{t(originalMediaOnly ? "originalMedia.enabled" : "originalMedia.disabled")}</p>
+                  {productExtension ? <p>{t("originalMedia.catalogActive")}</p> : null}
+                  {originalMediaOnly && effectiveDestinationMode === "WEBSITE" ? <p>{t("originalMedia.catalogOff")}</p> : null}
+                </div>
+              </section>
               {effectiveDestinationMode === "WEBSITE" || productExtension ? (
-                <BatchCatalogFields key={`${clientId}:${optionsAccountId}`} endpoint={endpoint} accountId={optionsAccountId}
-                  value={productExtension} supported={catalogSupported}
-                  onChange={(value) => { setCatalogReady(false); setProductExtension(value); }} onReadyChange={setCatalogReady} />
+                <fieldset disabled={originalMediaOnly} className="min-w-0">
+                  <BatchCatalogFields key={`${clientId}:${optionsAccountId}`} endpoint={endpoint} accountId={optionsAccountId}
+                    value={productExtension} supported={catalogSupported}
+                    onChange={(value) => { setCatalogReady(false); setProductExtension(value); }} onReadyChange={setCatalogReady} />
+                </fieldset>
               ) : null}
               <section id="launch-ai-media" className="space-y-2 border-b border-border pb-6">
                 <Label htmlFor="launch-ai-disclosure" className="flex cursor-pointer items-start gap-3 text-base leading-6">
@@ -1729,6 +1766,16 @@ export function BatchLaunchForm({
                 </div>
               </section>
               <section id="launch-media" tabIndex={-1} className="space-y-4">
+                {oversizedImages.length > 0 ? (
+                  <Alert variant="warning">
+                    <AlertDescription>
+                      {t("blockers.imageTooLarge")}
+                      <ul className="mt-1 list-inside list-disc break-all">
+                        {oversizedImages.map((file) => <li key={file.id}>{file.path}</li>)}
+                      </ul>
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
                 {!media ? (
                   mediaError ? (
                     <Alert variant="warning">
@@ -1783,6 +1830,9 @@ export function BatchLaunchForm({
                     </div>
                     {groups.map((group) => {
                       const variantCount = expandBatchDescriptionVariants([group], copy).length;
+                      const feedFile = context.files.find((file) => file.id === group.feedFileId);
+                      const cropPosition = group.squareCropPosition ?? 50;
+                      const squareCrop = squareCropForFeed(feedFile, cropPosition);
                       const kind = context.files.find(
                         (file) => file.id === (group.feedFileId ?? group.storyFileId)
                       )?.kind;
@@ -1846,7 +1896,10 @@ export function BatchLaunchForm({
                                               context.files.filter(
                                                 (file) => file.id === group.feedFileId || file.id === group.storyFileId
                                               )
-                                            ).map((item) => ({ ...item, primaryText: group.primaryText }))
+                                            ).map((item) => ({
+                                              ...item, primaryText: group.primaryText,
+                                              squareCropPosition: item.feedFileId ? group.squareCropPosition : undefined
+                                            }))
                                       )
                                     )
                                   }
@@ -1876,11 +1929,47 @@ export function BatchLaunchForm({
                               />
                             </details>
                           </div>
-                          <div className="grid min-w-0 grid-cols-2 gap-3">
+                          <div className={`grid min-w-0 grid-cols-2 gap-3 ${squareCrop ? "sm:grid-cols-3" : ""}`}>
+                            {squareCrop && feedFile ? (
+                              <div className="col-span-2 min-w-0 space-y-2 sm:col-span-1">
+                                <Label htmlFor={`crop-${group.id}`}>{t("squareCrop")}</Label>
+                                <div className="flex h-40 items-center justify-center rounded-md bg-muted/20">
+                                  <div className="relative aspect-square w-full max-w-40 overflow-hidden rounded-md">
+                                    {feedFile.thumbnailUrl ? (
+                                      <Image
+                                        src={feedFile.thumbnailUrl}
+                                        alt={`${t("squareCrop")} · ${feedFile.name}`}
+                                        fill unoptimized sizes="160px" className="object-cover"
+                                        style={{ objectPosition: `50% ${cropPosition}%` }}
+                                      />
+                                    ) : (
+                                      <span className="flex h-full items-center justify-center text-center text-xs text-muted-foreground">
+                                        {t("noCropPreview")}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="flex justify-between text-xs text-muted-foreground">
+                                  <span>{t("cropTop")}</span>
+                                  <span>{t("cropBottom")}</span>
+                                </div>
+                                <input
+                                  id={`crop-${group.id}`} type="range" min={0} max={100} value={cropPosition}
+                                  className="block w-full cursor-pointer accent-primary"
+                                  aria-label={`${t("squareCrop")} · ${group.name}`}
+                                  onChange={(event) => {
+                                    const squareCropPosition = event.currentTarget.valueAsNumber;
+                                    setGroups((current) => current.map((item) =>
+                                      item.id === group.id ? { ...item, squareCropPosition } : item
+                                    ));
+                                  }}
+                                />
+                              </div>
+                            ) : null}
                             {(["feedFileId", "storyFileId"] as const).map((slot) => (
                               <div key={slot} className="min-w-0 space-y-2">
                                 <Label htmlFor={`${group.id}-${slot}`}>
-                                  {slot === "feedFileId" ? t("feed") : t("story")}
+                                  {slot === "storyFileId" ? t("story") : squareCrop ? t("portraitFeed") : t("feed")}
                                 </Label>
                                 <MediaPreview
                                   file={context.files.find((file) => file.id === group[slot])}
@@ -2022,7 +2111,8 @@ export function BatchLaunchForm({
                 </div>
               ) : null}
               <p className="text-sm text-muted-foreground">
-                {t(activate ? "activeSummary" : "summary", { ads: plannedAds.length, files: assigned.size })}
+                <span>{t(activate ? "activeSummary" : "summary", { ads: plannedAds.length, files: assigned.size })}</span>
+                <span className="block">{t(`placements.${placements.mode}`)}</span>
               </p>
               <Button
                 size="lg"
@@ -2067,6 +2157,14 @@ export function BatchLaunchForm({
                 <div>
                   <dt className="text-muted-foreground">{t("countries")}</dt>
                   <dd>{countries.map((code) => displayNames.of(code)).join(", ")}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{t("placements.title")}</dt>
+                  <dd>{t(`placements.${placements.mode}`)}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">{t("originalMedia.summary")}</dt>
+                  <dd>{t(originalMediaOnly ? "originalMedia.label" : "originalMedia.standard")}</dd>
                 </div>
               </dl>
               <p className="text-sm">{t("activeSummary", { ads: plannedAds.length, files: assigned.size })}</p>

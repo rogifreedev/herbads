@@ -1,3 +1,5 @@
+import type { BatchPlacements } from "@/lib/batch-placements";
+
 export type BatchMediaFile = {
   id: string;
   name: string;
@@ -19,11 +21,14 @@ export type BatchAdGroup = {
   // Assigned server-side when a format pair is expanded into description variants.
   description?: string;
   matchMethod?: "visual";
+  /** Position within the vertical overflow of a 4:5 image, from top (0) to bottom (100). */
+  squareCropPosition?: number;
   feedFileId: string | null;
   storyFileId: string | null;
 };
 
 export type BatchLaunchPreset = {
+  placements?: BatchPlacements;
   id: string;
   name: string;
   dailyBudget: string;
@@ -127,6 +132,7 @@ export type BatchLaunchOptions = Pick<BatchLaunchAccountContext, "campaigns" | "
 export type BatchLaunchContext = BatchLaunchAccountContext & BatchLaunchMedia;
 
 export type BatchLaunchInput = {
+  originalMediaOnly?: boolean;
   destinationMode?: BatchDestinationMode;
   leadFormId?: string;
   aiDisclosure?: boolean;
@@ -153,6 +159,7 @@ export type BatchCatalogDiscovery = { catalogs: BatchCatalogOption[]; warnings?:
 
 export type BatchUploadedMedia = {
   imageHash?: string;
+  imageSize?: { width: number; height: number };
   videoId?: string;
   uploadSessionId?: string;
   startOffset?: number;
@@ -169,6 +176,7 @@ export type BatchLaunchState = {
   adsetId?: string;
   media: Record<string, BatchUploadedMedia>;
   ads: Record<string, { creativeId?: string; adId?: string; activated?: boolean;
+    originalMediaVerified?: boolean;
     catalogVerified?: boolean; catalogVerifiedFormat?: "SA_COLLECTION"; aiDisclosureVerified?: boolean; leadFormVerified?: boolean }>;
   activationStarted?: boolean;
   activated?: boolean;
@@ -177,7 +185,7 @@ export type BatchLaunchState = {
 };
 
 export type BatchLaunchJob = {
-  retryDraft?: Pick<BatchLaunchInput, "campaignId" | "templateId" | "settings" | "copy" | "sourceJobId" | "variantLabel" | "productExtension" | "aiDisclosure" | "destinationMode" | "leadFormId">;
+  retryDraft?: Pick<BatchLaunchInput, "campaignId" | "templateId" | "settings" | "copy" | "sourceJobId" | "variantLabel" | "productExtension" | "originalMediaOnly" | "aiDisclosure" | "destinationMode" | "leadFormId">;
   variantNumber?: number;
   variantLabel?: string | null;
   sourceJobId?: string | null;
@@ -200,7 +208,7 @@ export type BatchLaunchJob = {
   retryCount?: number;
 };
 
-export type BatchVariantDraft = Pick<BatchLaunchInput, "accountId" | "folderId" | "campaignId" | "templateId" | "settings" | "copy" | "groups" | "productExtension" | "aiDisclosure" | "destinationMode" | "leadFormId"> & {
+export type BatchVariantDraft = Pick<BatchLaunchInput, "accountId" | "folderId" | "campaignId" | "templateId" | "settings" | "copy" | "groups" | "productExtension" | "originalMediaOnly" | "aiDisclosure" | "destinationMode" | "leadFormId"> & {
   sourceJobId: string;
   sourceName: string;
   requestId: string;

@@ -12,9 +12,11 @@ describe("batch variant media", () => {
   const groups = [{ id: "pair", name: "Motif", feedFileId: feed.id, storyFileId: story.id, primaryText: "Specific body", matchMethod: "visual" as const }];
   it("collapses five description ads back into one editable pair and expands exactly once", () => {
     const copy = { ...launchInput.copy, descriptions: ["One", "Two", "Three", "Four", "Five"] };
-    const expanded = expandBatchDescriptionVariants(groups, copy);
+    const expanded = expandBatchDescriptionVariants([{ ...groups[0], squareCropPosition: 27 }], copy);
     expect(expanded).toHaveLength(5);
+    expect(expanded.every((group) => group.squareCropPosition === 27)).toBe(true);
     const original = originalBatchGroups(expanded, true);
+    expect(original[0].squareCropPosition).toBe(27);
     expect(original).toHaveLength(1);
     expect(original[0]).toMatchObject({ name: "Motif", primaryText: "Specific body", feedFileId: feed.id, storyFileId: story.id });
     expect(original[0]).not.toHaveProperty("description");

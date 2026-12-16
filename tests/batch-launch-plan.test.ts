@@ -9,6 +9,7 @@ import {
   groupBatchMedia,
   batchMediaScope,
   mediaPlacement,
+  squareCropForFeed,
   validateCopy,
   validateGroups,
   settingsFromAdset,
@@ -143,10 +144,57 @@ describe("batch media matching", () => {
 });
 
 describe("paused adset payloads", () => {
+  const referenceSettings = { ...settings, placements: { mode: "reference" as const } };
+  it.each(["OUTCOME_SALES", "OUTCOME_TRAFFIC", "OUTCOME_LEADS"])(
+    "defaults to Advantage+ for %s without changing audience or brand safety", (objective) => {
+      const targeting = {
+        ...template.targeting, device_platforms: ["mobile"], publisher_platforms: ["facebook", "instagram"],
+        facebook_positions: ["feed", "story", "facebook_reels"], instagram_positions: ["stream", "story", "reels"],
+        messenger_positions: ["story"], audience_network_positions: ["classic"], threads_positions: ["threads_stream"],
+        whatsapp_positions: ["status"], effective_audience_network_positions: ["classic"],
+        effective_device_platforms: ["mobile"], effective_publisher_platforms: ["facebook"],
+        work_positions: [{ id: "77", name: "Designer" }],
+        user_os: ["iOS"], excluded_publisher_list_ids: ["457"], excluded_publisher_categories: ["dating"],
+        brand_safety_content_filter_levels: ["AN_STANDARD"], targeting_automation: { advantage_audience: 1 }
+      };
+      const source = structuredClone(targeting);
+      const payload = buildAdSetPayload("Batch", { ...campaign, objective }, { ...template, targeting }, settings, "EUR");
+      expect(Object.keys(payload.targeting as object).filter((key) => /_(positions|platforms)$/.test(key))).toEqual(["work_positions"]);
+      expect(payload.targeting).toMatchObject({
+        user_os: ["iOS"], excluded_publisher_list_ids: ["457"], excluded_publisher_categories: ["dating"],
+        brand_safety_content_filter_levels: ["AN_STANDARD"], targeting_automation: { advantage_audience: 1 },
+        work_positions: [{ id: "77", name: "Designer" }]
+      });
+      expect(targeting).toEqual(source);
+    }
+  );
+  it("uses only the explicitly selected manual positions for instant forms", () => {
+    const targeting = { ...template.targeting, messenger_positions: ["story"], device_platforms: ["mobile"] };
+    const result = buildAdSetPayload("Batch", { ...campaign, objective: "OUTCOME_LEADS" }, { ...template, targeting },
+      { ...settings, placements: { mode: "manual", positions: [
+        "facebook.feed", "facebook.search", "instagram.stream", "threads.threads_stream", "audience_network.classic"
+      ] } }, "EUR", { destinationMode: "ON_AD", pageId: "123" });
+    expect(result.targeting).toMatchObject({
+      publisher_platforms: ["facebook", "instagram", "threads", "audience_network"],
+      facebook_positions: ["feed", "search"], instagram_positions: ["stream"],
+      threads_positions: ["threads_stream"], audience_network_positions: ["classic"]
+    });
+    expect(result.targeting).not.toHaveProperty("messenger_positions");
+    expect(result.targeting).not.toHaveProperty("device_platforms");
+  });
+  it.each([
+    null, { mode: "other" }, { mode: "manual" }, { mode: "manual", positions: [] },
+    { mode: "manual", positions: ["facebook.feed", "instagram.explore"] },
+    { mode: "manual", positions: ["facebook.feed", "threads.threads_stream"] },
+    { mode: "manual", positions: ["facebook.marketplace"] }
+  ])("rejects malformed or unavailable placement choices %j", (placements) => {
+    expect(() => buildAdSetPayload("Batch", campaign, template, { ...settings, placements: placements as never },
+      "EUR")).toThrow(/Platzierungen/);
+  });
   it("removes retired positions without enabling new placements or mutating the reference", () => {
     const targeting = { ...template.targeting, publisher_platforms: ["instagram", "messenger", "facebook"],
       instagram_positions: ["stream", "explore", "explore_home"], messenger_positions: ["story"] };
-    const payload = buildAdSetPayload("Batch", campaign, { ...template, targeting }, settings, "EUR");
+    const payload = buildAdSetPayload("Batch", campaign, { ...template, targeting }, referenceSettings, "EUR");
     expect(payload.targeting).toMatchObject({
       publisher_platforms: ["instagram", "facebook"], instagram_positions: ["stream", "explore_home"]
     });
@@ -157,7 +205,7 @@ describe("paused adset payloads", () => {
 
   it("blocks an obsolete placement-only template instead of falling back to automatic delivery", () => {
     const targeting = { ...template.targeting, publisher_platforms: ["instagram"], instagram_positions: ["explore"] };
-    expect(() => buildAdSetPayload("Batch", campaign, { ...template, targeting }, settings, "EUR")).toThrow(/Platzierung/);
+    expect(() => buildAdSetPayload("Batch", campaign, { ...template, targeting }, referenceSettings, "EUR")).toThrow(/Platzierung/);
   });
 
   it.each([0, "0"])("omits Meta's read-back age_range with Advantage+ disabled (%s)", (flag) => {
@@ -432,6 +480,38 @@ describe("paused adset payloads", () => {
 
 describe("Meta creative payloads", () => {
   const group: BatchAdGroup = { id: "ad-1", name: "Ad", feedFileId: "feed", storyFileId: "story" };
+  const portrait = { ...feed, height: 1350 };
+  it("adds a centered square crop to a single 4:5 image without replacing the original", () => {
+    const payload = buildCreativePayload(
+      { ...group, storyFileId: null }, [portrait], { feed: { imageHash: "portrait" } }, copy
+    );
+    expect(payload.object_story_spec.link_data).toMatchObject({
+      image_hash: "portrait", image_crops: { "100x100": [[0, 135], [1080, 1215]] }
+    });
+  });
+  it("uses the resized pixel grid and never crops the story of a placement pair", () => {
+    const payload = buildCreativePayload(
+      { ...group, squareCropPosition: 75 }, [portrait, story],
+      { feed: { imageHash: "h1", imageSize: { width: 2048, height: 2560 } }, story: { imageHash: "h2" } },
+      copy
+    );
+    expect(payload).toHaveProperty("asset_feed_spec.images", [
+      { hash: "h1", adlabels: [{ name: "batch_feed" }], image_crops: { "100x100": [[0, 384], [2048, 2432]] } },
+      { hash: "h2", adlabels: [{ name: "batch_story" }] }
+    ]);
+  });
+  it("keeps the square inside the image and skips videos and non-portrait ratios", () => {
+    expect(squareCropForFeed(portrait, 0)).toEqual({ "100x100": [[0, 0], [1080, 1080]] });
+    expect(squareCropForFeed(portrait, 100)).toEqual({ "100x100": [[0, 270], [1080, 1350]] });
+    expect(squareCropForFeed({ ...portrait, width: 1485, height: 1856 })).toEqual({
+      "100x100": [[0, 186], [1485, 1671]]
+    });
+    for (const file of [feed, story, { ...portrait, kind: "video" as const }, { ...portrait, width: null }])
+      expect(squareCropForFeed(file)).toBeUndefined();
+  });
+  it.each([-1, 101, 0.1, NaN])("rejects invalid crop position %s", (squareCropPosition) => {
+    expect(() => validateGroups([{ ...group, squareCropPosition }], [portrait, story])).toThrow(/Bildausschnitt/);
+  });
   it("uses placement assets in one image creative, never a carousel", () => {
     const payload = buildCreativePayload(
       group,

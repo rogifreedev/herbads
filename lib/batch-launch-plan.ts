@@ -17,6 +17,8 @@ import {
 } from "@/lib/batch-launch-copy";
 import { productExtensionCreativeFields } from "@/lib/batch-product-extension";
 import { aiDisclosureCreativeFields } from "@/lib/batch-ai-disclosure";
+import { originalCreativeFields } from "@/lib/batch-original-media";
+import { applyBatchPlacements, placementIssue } from "@/lib/batch-placements";
 
 export { extractLeadFormIdFromCreative };
 
@@ -167,6 +169,19 @@ export function mediaPlacement(width: number | null, height: number | null): Bat
   return "unknown";
 }
 
+// Meta's 100x100 key denotes an aspect ratio. Coordinates use the actual upload's pixel grid.
+export function squareCropForFeed(
+  file: BatchMediaFile | undefined,
+  position = 50,
+  size?: BatchUploadedMedia["imageSize"]
+) {
+  if (file?.kind !== "image") return;
+  const { width, height } = size ?? file;
+  if (!width || !height || height <= width || Math.abs(width - height * 0.8) > 1) return;
+  const top = Math.round((height - width) * position / 100);
+  return { "100x100": [[0, top], [width, top + width]] };
+}
+
 function mediaPathParts(file: BatchMediaFile) {
   // Drive names may contain literal slashes, e.g. v1_9/16. Only the prefix is a folder path.
   if (file.path === file.name) return [file.name];
@@ -248,6 +263,9 @@ export function validateGroups(groups: BatchAdGroup[], files: BatchMediaFile[]) 
     )
       throw new Error("Ungueltige Anzeigen-Zuordnung.");
     ids.add(group.id);
+    const position = group.squareCropPosition;
+    if (position !== undefined && (!Number.isInteger(position) || position < 0 || position > 100))
+      throw new Error("Ungueltige Position fuer den quadratischen Bildausschnitt.");
     if (typeof group.name !== "string" || !group.name.trim() || group.name.length > 200)
       throw new Error("Anzeigenname fehlt oder ist zu lang.");
     if (group.primaryText !== undefined && (typeof group.primaryText !== "string" || group.primaryText.length > 10000))
@@ -272,8 +290,8 @@ export function validateGroups(groups: BatchAdGroup[], files: BatchMediaFile[]) 
 
 export function expandBatchDescriptionVariants(groups: BatchAdGroup[], copy: BatchLaunchCopy): BatchAdGroup[] {
   const descriptions = copyVariants(copy).descriptions;
-  return groups.flatMap(({ id, name, primaryText, matchMethod, feedFileId, storyFileId }) => {
-    const group = { id, name, primaryText, matchMethod, feedFileId, storyFileId };
+  return groups.flatMap(({ id, name, primaryText, matchMethod, feedFileId, storyFileId, squareCropPosition }) => {
+    const group = { id, name, primaryText, matchMethod, feedFileId, storyFileId, squareCropPosition };
     if (!feedFileId || !storyFileId || descriptions.length < 2) return [group];
     // Meta rejects multiple descriptions bound to the same placement rule. Reuse the uploaded pair per variant.
     return descriptions.map((description, index) => {
@@ -328,6 +346,7 @@ export function validatePreset(settings: Omit<BatchLaunchPreset, "id" | "name">)
     throw new Error("Ungueltige Sprachauswahl.");
   if (typeof settings.dailyBudget !== "string" || settings.dailyBudget.length > 20)
     throw new Error("Ungueltiges Budget.");
+  if (placementIssue(settings.placements)) throw new Error("Bitte die Meta-Platzierungen pruefen.");
 }
 
 export function validateCopy(copy: BatchLaunchCopy, destinationMode: BatchDestinationMode = "WEBSITE") {
@@ -435,6 +454,7 @@ export function buildAdSetPayload(
   if (!template.optimization_goal || !template.billing_event)
     throw new Error("Optimierungsziel oder Abrechnungsart fehlt in der Vorlage.");
   const targeting = structuredClone(template.targeting ?? {}) as Record<string, unknown>;
+  applyBatchPlacements(targeting, settings.placements);
   normalizeBatchPlacements(targeting);
   const automation = targeting.targeting_automation as { advantage_audience?: unknown } | undefined;
   if ((automation?.advantage_audience === 0 || automation?.advantage_audience === "0") && "age_range" in targeting) {
@@ -526,8 +546,10 @@ export function buildCreativePayload(
   copy: BatchLaunchCopy,
   destination: { type: "WEBSITE" } | { type: "ON_AD"; leadFormId: string } = { type: "WEBSITE" },
   productExtension?: BatchProductExtension,
-  aiDisclosure?: boolean
+  aiDisclosure?: boolean,
+  originalMediaOnly = !productExtension
 ) {
+  if (originalMediaOnly && productExtension) throw new Error("Für Originalmedien bitte den Katalog deaktivieren.");
   if (productExtension && destination.type !== "WEBSITE")
     throw new Error("Katalogartikel sind nur fuer Website-Anzeigen verfuegbar.");
   if (destination.type === "ON_AD" && !META_ID.test(String(destination.leadFormId ?? "")))
@@ -547,10 +569,14 @@ export function buildCreativePayload(
   };
   const selected = [group.feedFileId, group.storyFileId].filter((id): id is string => Boolean(id));
   const file = files.find((item) => item.id === selected[0])!;
+  const squareCrop = group.feedFileId
+    ? squareCropForFeed(file, group.squareCropPosition, uploaded[group.feedFileId].imageSize)
+    : undefined;
   const story: Record<string, unknown> = { page_id: copy.pageId };
   if (copy.instagramId) story.instagram_user_id = copy.instagramId;
   const base = { name: group.name, object_story_spec: story, url_tags: copy.urlTags,
-    ...productExtensionCreativeFields(productExtension), ...aiDisclosureCreativeFields(aiDisclosure) };
+    ...(originalMediaOnly ? originalCreativeFields(file.kind, selected.length === 2) : productExtensionCreativeFields(productExtension)),
+    ...aiDisclosureCreativeFields(aiDisclosure) };
   const link = destination.type === "ON_AD" ? LEAD_FORM_PLACEHOLDER_LINK : copy.landingUrl;
   const cta = {
     type: copy.callToAction,
@@ -566,6 +592,7 @@ export function buildCreativePayload(
     if (file.kind === "image")
       story.link_data = {
         image_hash: media.imageHash,
+        ...(squareCrop && { image_crops: squareCrop }),
         link,
         message: copy.primaryText,
         name: copy.headline,
@@ -591,7 +618,7 @@ export function buildCreativePayload(
   const assets = selected.map((id) => ({
     adlabels: [{ name: id === group.storyFileId ? "batch_story" : "batch_feed" }],
     ...(file.kind === "image"
-      ? { hash: uploaded[id].imageHash }
+      ? { hash: uploaded[id].imageHash, ...(id === group.feedFileId && squareCrop && { image_crops: squareCrop }) }
       : { video_id: uploaded[id].videoId, thumbnail_url: uploaded[id].thumbnailUrl })
   }));
   return {

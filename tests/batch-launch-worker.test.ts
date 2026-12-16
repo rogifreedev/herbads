@@ -166,7 +166,9 @@ beforeEach(() => {
     }
   }));
   mocks.download.mockResolvedValue(Buffer.from("file"));
-  mocks.prepareImage.mockResolvedValue({ bytes: Buffer.from("optimized image"), name: "Motif_1_1x1.jpg" });
+  mocks.prepareImage.mockResolvedValue({
+    bytes: Buffer.from("optimized image"), name: "Motif_1_1x1.jpg", size: { width: 1080, height: 1080 }
+  });
   mocks.request.mockImplementation(async (path: string, values?: Record<string, unknown>) =>
     path.startsWith("200?fields=")
       ? { id: "200", ...productExtensionCreativeFields(row.payload.input.productExtension), ...(row.payload.input.aiDisclosure ? metaAiDisclosureReadback : {}) }
@@ -185,6 +187,41 @@ beforeEach(() => {
 });
 
 describe("resumable paused batch worker", () => {
+  it("sends original bytes and checks the creative before creating an ad", async () => {
+    row.state.adsetId = "100";
+    row.payload.input.originalMediaOnly = true;
+    await processBatchLaunch("client", "job");
+    expect(mocks.prepareImage).toHaveBeenCalledWith(feed, "client", false);
+    await processBatchLaunch("client", "job");
+    const creative = mocks.request.mock.calls.find(([path]) => path.endsWith("/adcreatives"))![1];
+    expect(creative.degrees_of_freedom_spec.creative_features_spec.adapt_to_placement.enroll_status).toBe("OPT_OUT");
+    mocks.request.mockResolvedValueOnce({ id: "200", ...creative });
+    await processBatchLaunch("client", "job");
+    expect(row.state.ads["ad-1"]).toMatchObject({ originalMediaVerified: true, adId: "300" });
+    expect(mocks.request.mock.calls.some(([path]) => path.includes("media_sourcing_spec"))).toBe(true);
+  });
+  it("halts if Meta reports a resized image", async () => {
+    row.state.adsetId = "100";
+    row.payload.input.originalMediaOnly = true;
+    mocks.request.mockResolvedValueOnce({ images: { image: { hash: "h", width: 800, height: 800 } } });
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe("failed");
+    expect(row.error).toContain("Bildgröße");
+    expect(row.state.media.feed.imageHash).toBeUndefined();
+  });
+  it("prevents ad creation and activation if Meta ignores the opt-out", async () => {
+    row.state.adsetId = "100";
+    row.payload.input.originalMediaOnly = true;
+    row.payload.input.activate = true;
+    row.state.media.feed = { imageHash: "hash" };
+    row.state.ads["ad-1"] = { creativeId: "200" };
+    mocks.request.mockResolvedValueOnce({ id: "200", object_story_spec: { link_data: { image_hash: "hash" } },
+      degrees_of_freedom_spec: { creative_features_spec: { adapt_to_placement: { enroll_status: "OPT_IN" } } } });
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe("failed");
+    expect(row.error).toContain("Formatanpassung");
+    expect(mocks.request.mock.calls.some(([path, body]) => path.endsWith("/ads") || body?.status === "ACTIVE")).toBe(false);
+  });
   it.each([
     { categories: [], device: undefined, expected: 0 },
     { categories: ["NONE"], device: 1, expected: 1 },
@@ -609,13 +646,14 @@ describe("resumable paused batch worker", () => {
   it("uploads the prepared image with its actual format and persists its hash", async () => {
     row.state.adsetId = "100";
     await processBatchLaunch("client", "job");
-    expect(mocks.prepareImage).toHaveBeenCalledWith(feed, "client");
+    expect(mocks.prepareImage).toHaveBeenCalledWith(feed, "client", true);
     expect(mocks.download).not.toHaveBeenCalled();
     expect(mocks.request).toHaveBeenCalledWith("act_111/adimages", {
       bytes: Buffer.from("optimized image").toString("base64"),
       name: "Motif_1_1x1.jpg"
     });
     expect(row.state.media.feed.imageHash).toBe("hash");
+    expect(row.state.media.feed.imageSize).toEqual({ width: 1080, height: 1080 });
   });
   it("stops if the campaign is paused before the final activation", async () => {
     row.payload.input.activate = true;

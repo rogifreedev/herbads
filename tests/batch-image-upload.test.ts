@@ -33,14 +33,25 @@ describe("Meta image preparation", () => {
     const file = { ...feed, size: source.length, name: `small.${format}`, mimeType: `image/${format}` };
     const image = await prepareBatchImage(file);
     expect(image.bytes.equals(source)).toBe(true);
+    expect(image.size).toEqual({ width: 1080, height: 1920 });
     expect(image.name).toBe(file.name);
   });
-  it("accepts and optimizes a real PNG over the old 30 MiB limit", async () => {
+  it("preserves original pixels, bytes and transparency above the former 4096px threshold", async () => {
+    source = await sharp({ create: { width: 4320, height: 5400, channels: 4, background: "#abcdef88" } }).png().toBuffer();
+    const image = await prepareBatchImage({ ...feed, size: source.length });
+    expect(image.bytes.equals(source)).toBe(true);
+    expect(image.size).toEqual({ width: 4320, height: 5400 });
+  });
+  it("stops oversized originals before downloading or converting them", async () => {
+    await expect(prepareBatchImage({ ...feed, size: MAX_META_IMAGE_BYTES + 1 })).rejects.toThrow(/28 MB/);
+    expect(mocks.download).not.toHaveBeenCalled();
+  });
+  it("retains old queued jobs' handling of a real PNG over the old 30 MiB limit", async () => {
     source = await sharp({ create: { width: 3600, height: 3200, channels: 3, background: "#42b57b" } })
       .png({ compressionLevel: 0 })
       .toBuffer();
     expect(source.length).toBeGreaterThan(30 * 1024 * 1024);
-    const image = await prepareBatchImage({ ...feed, name: "v3_9/16", size: source.length });
+    const image = await prepareBatchImage({ ...feed, name: "v3_9/16", size: source.length }, undefined, true);
     expect(image.bytes.length).toBeLessThan(MAX_META_IMAGE_BYTES);
     expect(image.name).toBe("v3_9/16.jpg");
     expect(await sharp(image.bytes).metadata()).toMatchObject({ format: "jpeg", width: 3600, height: 3200 });
@@ -51,7 +62,7 @@ describe("Meta image preparation", () => {
     })
       .png()
       .toBuffer();
-    const image = await prepareBatchImage({ ...feed, size: source.length });
+    const image = await prepareBatchImage({ ...feed, size: source.length }, undefined, true);
     expect(image.name).toMatch(/\.png$/);
     const metadata = await sharp(image.bytes).metadata();
     expect(metadata).toMatchObject({ format: "png", width: 2304, height: MAX_IMAGE_EDGE, hasAlpha: true });
@@ -69,16 +80,17 @@ describe("Meta image preparation", () => {
       name: "rotated.jpeg",
       mimeType: "image/jpeg",
       size: source.length
-    });
+    }, undefined, true);
     const metadata = await sharp(image.bytes).metadata();
     expect(metadata).toMatchObject({ width: 2304, height: 4096, format: "jpeg" });
+    expect(image.size).toEqual({ width: 2304, height: 4096 });
     expect(metadata.orientation).toBeUndefined();
   }, 15000);
   it("reduces dimensions again for an incompressible transparent PNG", async () => {
     source = await sharp(randomBytes(3000 * 3000 * 4), { raw: { width: 3000, height: 3000, channels: 4 } })
       .png({ compressionLevel: 0 })
       .toBuffer();
-    const image = await prepareBatchImage({ ...feed, size: source.length });
+    const image = await prepareBatchImage({ ...feed, size: source.length }, undefined, true);
     expect(image.bytes.length).toBeLessThanOrEqual(MAX_META_IMAGE_BYTES);
     expect(await sharp(image.bytes).metadata()).toMatchObject({
       width: 2560,
