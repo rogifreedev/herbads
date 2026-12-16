@@ -215,6 +215,7 @@ async function main() {
     let creationRequests = 0;
     let holdJobUpdates = false;
     let visualFixture = false;
+    let verticalVideos = false;
     let regionalFixture = false;
     let liveLanguageIds = [5];
     let failLocaleNames = false;
@@ -364,11 +365,18 @@ async function main() {
           groups: visualFixture ? initialGroups.map((group) => ({ ...group, matchMethod: "visual" })) : initialGroups,
           ignoredFiles: ["Briefing.pdf"]
         };
+        if (verticalVideos) result = {
+          files: [1, 2].map((n) => ({ ...files[1], kind: "video", mimeType: "video/mp4", id: `clip-${n}`, name: `Clip ${n}.mp4` })),
+          groups: [1, 2].map((n) => ({ id: `clip-${n}`, name: `Clip ${n}`, feedFileId: null, storyFileId: `clip-${n}` })),
+          ignoredFiles: []
+        };
       } else if (url.pathname.endsWith("/launch/options")) {
         if (failOptions) return route.fulfill({ status: 503, json: { error: "Test-Meta-Ausfall" } });
         await slowOptions;
         const requestedAccount = url.searchParams.get("accountId");
         const data = fixture(requestedAccount);
+        if (verticalVideos) for (const item of data.templates)
+          item.raw.targeting.facebook_positions = ["story", "facebook_reels"];
         if (liveLanguageIds) data.templates[0].raw.targeting.locales = liveLanguageIds;
         if (pauseCampaignOnRefresh) data.campaigns[0].status = "PAUSED";
         if (requestedAccount === "account-b" && delayAccountB) {
@@ -1363,6 +1371,22 @@ async function main() {
     await page.getByText("Adset pausiert erstellt", { exact: true }).waitFor();
     assert.equal(submitted.copy.instagramId, "17841402245652920");
     assert.equal(creationRequests, 7);
+    const previousJob = job;
+    job = null;
+    verticalVideos = true;
+    await page.goto(url, { waitUntil: "networkidle" });
+    await page.locator("#launch-campaign").selectOption("789");
+    const reused = page.locator('select[id$="-feedFileId"] option:checked').filter({ hasText: "Dasselbe 9:16-Video" });
+    assert.equal(await reused.count(), 2);
+    assert.equal(await page.getByText(/Ein Upload für Facebook-Feed/).count(), 2);
+    await placementMode("reference").check();
+    assert.equal(await reused.count(), 0);
+    await page.getByRole("button", { name: /Advantage\+ mit Feed/ }).click();
+    assert(await placementMode("advantage").isChecked());
+    assert.equal(await reused.count(), 2);
+    console.log("PASS single vertical videos reuse one upload for feed and other placements");
+    verticalVideos = false;
+    job = previousJob;
     holdJobUpdates = true;
     job = {
       ...job,

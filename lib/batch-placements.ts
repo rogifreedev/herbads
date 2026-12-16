@@ -1,3 +1,5 @@
+import type { BatchAdGroup, BatchMediaFile } from "@/lib/batch-launch-types";
+
 // Only offer positions supported by the batch website / lead flow. Meta validates
 // further restrictions for the particular objective, account and creative.
 export const batchPositions = {
@@ -17,6 +19,22 @@ export type BatchPlacements =
   | { mode: "manual"; positions: BatchPosition[] };
 
 export const defaultPlacements = { mode: "advantage" } as const;
+
+// The story slot identifies the file's aspect ratio. Only a genuine pair
+// creates asset_customization_rules. One video serves the entire ad set.
+export function isSingleVerticalVideo(group: BatchAdGroup, file?: BatchMediaFile) {
+  return !group.feedFileId && !!group.storyFileId && file?.id === group.storyFileId && file.kind === "video";
+}
+
+export function allowsFacebookFeed(targeting: unknown) {
+  const fields = targeting as Record<string, unknown> | undefined;
+  const includes = (key: string, value: string) => {
+    const list = fields?.[key];
+    return !Array.isArray(list) || !list.length || list.includes(value);
+  };
+  return includes("publisher_platforms", "facebook") && includes("facebook_positions", "feed");
+}
+
 export const manualDefaults: BatchPosition[] = [
   "facebook.feed", "facebook.story", "facebook.facebook_reels", "instagram.stream", "instagram.story", "instagram.reels"
 ];

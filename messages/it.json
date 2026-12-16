@@ -31,6 +31,15 @@
         "busy": "Una generazione è già in corso oppure il servizio IA è occupato. Attendi un momento."
       }
     },
+    "videoPlacement": {
+      "feed": "Feed di Facebook",
+      "sameVideo": "Stesso video 9:16",
+      "excluded": "Feed escluso",
+      "automatic": "Un solo caricamento per feed di Facebook, storie, reel e tutti gli altri posizionamenti idonei. Meta decide dove mostrare il video.",
+      "selected": "Il video 9:16 viene utilizzato per il feed di Facebook e per tutti gli altri posizionamenti selezionati e idonei.",
+      "feedExcluded": "I posizionamenti selezionati escludono il feed di Facebook anche per i singoli video 9:16.",
+      "useAdvantage": "Seleziona Advantage+ con feed per il gruppo"
+    },
     "originalMedia": {
       "label": "Usa solo i contenuti originali di Google Drive",
       "enabled": "HerbAds carica le immagini senza ridimensionarle e disattiva gli adattamenti automatici di Meta. Il ritaglio 1:1 scelto viene mantenuto. La visualizzazione può variare in base al dispositivo.",

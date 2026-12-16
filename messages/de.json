@@ -31,6 +31,15 @@
         "busy": "Es läuft bereits eine Generierung oder der KI-Dienst ist ausgelastet. Bitte kurz warten."
       }
     },
+    "videoPlacement": {
+      "feed": "Facebook-Feed",
+      "sameVideo": "Dasselbe 9:16-Video",
+      "excluded": "Feed ausgeschlossen",
+      "automatic": "Ein Upload für Facebook-Feed, Stories, Reels und alle weiteren geeigneten Platzierungen. Meta entscheidet über die Auslieferung.",
+      "selected": "Das 9:16-Video wird für den Facebook-Feed und alle weiteren ausgewählten, geeigneten Platzierungen verwendet.",
+      "feedExcluded": "Die gewählten Platzierungen schließen den Facebook-Feed auch für einzelne 9:16-Videos aus.",
+      "useAdvantage": "Advantage+ mit Feed für das Adset wählen"
+    },
     "originalMedia": {
       "label": "Nur Originalmedien aus Google Drive verwenden",
       "enabled": "HerbAds lädt Bilder ohne Skalierung hoch und deaktiviert automatische Bildanpassungen bei Meta. Der gewählte 1:1-Zuschnitt bleibt erhalten. Die Darstellung kann je nach Gerät abweichen.",

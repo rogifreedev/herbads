@@ -481,6 +481,30 @@ describe("paused adset payloads", () => {
 describe("Meta creative payloads", () => {
   const group: BatchAdGroup = { id: "ad-1", name: "Ad", feedFileId: "feed", storyFileId: "story" };
   const portrait = { ...feed, height: 1350 };
+  it("uses each standalone vertical video across the entire ad set even with a stories-only source", () => {
+    const files = ["a", "b", "c"].map((id) => ({
+      ...story, id, name: id + "_9x16.mp4", path: id + "_9x16.mp4", mimeType: "video/mp4", kind: "video" as const
+    }));
+    const groups = groupBatchMedia(files);
+    expect(groups).toHaveLength(3);
+    expect(validateGroups(groups, files)).toHaveLength(3);
+    const targeting = { ...template.targeting, publisher_platforms: ["facebook", "instagram"],
+      facebook_positions: ["story", "facebook_reels"], instagram_positions: ["story", "reels"] };
+    const adset = buildAdSetPayload("Batch", campaign, { ...template, targeting }, settings, "EUR");
+    for (const key of ["publisher_platforms", "facebook_positions", "instagram_positions"])
+      expect(adset.targeting).not.toHaveProperty(key);
+    for (const [i, single] of groups.entries()) {
+      expect(single.feedFileId).toBeNull();
+      const file = files[i];
+      const videoId = String(400 + i);
+      const payload = buildCreativePayload(single, files, { [file.id]: { videoId, thumbnailUrl: "https://example.com/v.jpg" } },
+        { ...copy, primaryTexts: ["First", "Second"] });
+      expect(payload).toHaveProperty("object_story_spec.video_data.video_id", videoId);
+      expect(payload).not.toHaveProperty("asset_feed_spec.asset_customization_rules");
+      expect(payload).not.toHaveProperty("asset_feed_spec.videos");
+      expect(payload).toHaveProperty("degrees_of_freedom_spec.creative_features_spec.video_auto_crop.enroll_status", "OPT_OUT");
+    }
+  });
   it("adds a centered square crop to a single 4:5 image without replacing the original", () => {
     const payload = buildCreativePayload(
       { ...group, storyFileId: null }, [portrait], { feed: { imageHash: "portrait" } }, copy

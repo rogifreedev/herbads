@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { BatchPlacementPicker } from "@/components/batch-placement-picker";
-import { defaultPlacements, placementIssue, type BatchPlacements } from "@/lib/batch-placements";
+import { allowsFacebookFeed, defaultPlacements, isSingleVerticalVideo, placementIssue, type BatchPlacements } from "@/lib/batch-placements";
 import { exceedsOriginalImageLimit } from "@/lib/batch-media-limits";
 import {
   ArrowLeft,
@@ -495,6 +495,11 @@ export function BatchLaunchForm({
     currency ? new Intl.NumberFormat(locale, { style: "currency", currency }).format(value) : "";
   const suggestion = context?.suggestions.find((item) => item.id === suggestionId);
   const assigned = new Set(groups.flatMap((group) => [group.feedFileId, group.storyFileId]).filter(Boolean));
+  const feedEnabled = placements.mode === "manual" ? placements.positions.includes("facebook.feed")
+    : placements.mode === "advantage" || allowsFacebookFeed(template?.raw.targeting);
+  const excludedVideoFeed = !feedEnabled && groups.some((group) =>
+    isSingleVerticalVideo(group, context?.files.find((file) => file.id === group.storyFileId))
+  );
   const oversizedImages = context?.files.filter((file) => assigned.has(file.id) && exceedsOriginalImageLimit(file)) ?? [];
   const plannedAds = expandBatchDescriptionVariants(groups, copy);
   const unused = context?.files.filter((file) => !assigned.has(file.id)) ?? [];
@@ -838,8 +843,7 @@ export function BatchLaunchForm({
     setCampaignId(draft.campaignId);
     setTemplateId(draft.templateId);
     setDailyBudget(draft.settings.dailyBudget);
-    // Cancelled launches from before the picker inherited the reference.
-    setPlacements(draft.settings.placements ?? { mode: "reference" });
+    setPlacements(draft.settings.placements ?? defaultPlacements);
     setCountries(draft.settings.countries);
     setLocales(draft.settings.locales);
     setCopy(copyFields(draft.copy));
@@ -1048,6 +1052,15 @@ export function BatchLaunchForm({
               className="min-w-0 space-y-6 disabled:opacity-60"
             >
               <BatchPlacementPicker value={placements} onChange={setPlacements} />
+              {excludedVideoFeed ? (
+                <Alert variant="warning">
+                  <AlertDescription>{t("videoPlacement.feedExcluded")}</AlertDescription>
+                  <Button type="button" className="mt-2" size="sm" variant="outline"
+                    onClick={() => setPlacements(defaultPlacements)}>
+                    {t("videoPlacement.useAdvantage")}
+                  </Button>
+                </Alert>
+              ) : null}
               {variantDraft ? (
                 <div className="grid gap-4 border-b border-border pb-5 sm:grid-cols-2">
                   <div className="min-w-0"><p className="text-sm text-muted-foreground">{t("variantSource")}</p>
@@ -1833,9 +1846,10 @@ export function BatchLaunchForm({
                       const feedFile = context.files.find((file) => file.id === group.feedFileId);
                       const cropPosition = group.squareCropPosition ?? 50;
                       const squareCrop = squareCropForFeed(feedFile, cropPosition);
-                      const kind = context.files.find(
-                        (file) => file.id === (group.feedFileId ?? group.storyFileId)
-                      )?.kind;
+                      const storyFile = context.files.find((file) => file.id === group.storyFileId);
+                      const kind = (feedFile ?? storyFile)?.kind;
+                      const verticalOnly = isSingleVerticalVideo(group, storyFile);
+                      const reuseVideo = verticalOnly && feedEnabled;
                       return (
                         <div
                           key={group.id}
@@ -1969,11 +1983,12 @@ export function BatchLaunchForm({
                             {(["feedFileId", "storyFileId"] as const).map((slot) => (
                               <div key={slot} className="min-w-0 space-y-2">
                                 <Label htmlFor={`${group.id}-${slot}`}>
-                                  {slot === "storyFileId" ? t("story") : squareCrop ? t("portraitFeed") : t("feed")}
+                                  {slot === "storyFileId" ? t("story") : verticalOnly ? t("videoPlacement.feed")
+                                    : squareCrop ? t("portraitFeed") : t("feed")}
                                 </Label>
                                 <MediaPreview
-                                  file={context.files.find((file) => file.id === group[slot])}
-                                  empty={t("noVariant")}
+                                  file={slot === "storyFileId" || reuseVideo ? storyFile : feedFile}
+                                  empty={verticalOnly && !feedEnabled ? t("videoPlacement.excluded") : t("noVariant")}
                                 />
                                 <select
                                   id={`${group.id}-${slot}`}
@@ -1981,7 +1996,7 @@ export function BatchLaunchForm({
                                   value={group[slot] ?? ""}
                                   onChange={(event) => assignFile(group.id, slot, event.target.value)}
                                 >
-                                  <option value="">{t("noVariant")}</option>
+                                  <option value="">{slot === "feedFileId" && reuseVideo ? t("videoPlacement.sameVideo") : t("noVariant")}</option>
                                   {context.files
                                     .filter(
                                       (file) =>
@@ -1999,6 +2014,12 @@ export function BatchLaunchForm({
                                 </select>
                               </div>
                             ))}
+                            {verticalOnly ? (
+                              <p className="col-span-full text-xs text-muted-foreground">
+                                {t(!feedEnabled ? "videoPlacement.feedExcluded" : placements.mode === "advantage"
+                                  ? "videoPlacement.automatic" : "videoPlacement.selected")}
+                              </p>
+                            ) : null}
                           </div>
                         </div>
                       );

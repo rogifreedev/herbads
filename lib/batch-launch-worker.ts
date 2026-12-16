@@ -5,6 +5,7 @@ import { getBatchLaunchJob, mapLaunchJob, type BatchLaunchJobRow } from "@/lib/b
 import { downloadBatchMedia } from "@/lib/batch-launch-drive";
 import { isRetryableDriveDownloadError } from "@/lib/batch-drive-download";
 import { prepareBatchImage } from "@/lib/batch-image-upload";
+import { allowsFacebookFeed, isSingleVerticalVideo } from "@/lib/batch-placements";
 import { ORIGINAL_MEDIA_FIELDS, verifyOriginalMedia, type OriginalMediaReadback } from "@/lib/batch-original-media";
 import {
   buildCreativePayload,
@@ -98,9 +99,15 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
     return createdId(result);
   }
 
-  async function ensureCreatedAdsetPaused(adsetId: string) {
-    const parent = await metaLaunchRequest<{ status?: string }>(`${adsetId}?fields=status`);
-    if (parent.status === "PAUSED") return true;
+  async function ensureCreatedAdsetPaused(adsetId: string, checkVideoFeed: boolean) {
+    const parent = await metaLaunchRequest<{ status?: string; targeting?: Record<string, unknown> }>(
+      `${adsetId}?fields=${checkVideoFeed ? "status,targeting" : "status"}`
+    );
+    if (parent.status === "PAUSED") {
+      if (checkVideoFeed && (!parent.targeting || !allowsFacebookFeed(parent.targeting)))
+        throw new Error("Meta bestätigt den Facebook-Feed für das einzelne 9:16-Video nicht. Das Adset bleibt pausiert. Bitte die Platzierungen prüfen.");
+      return true;
+    }
     if (parent.status === "ACTIVE") {
       const paused = await metaLaunchRequest<{ success?: boolean }>(adsetId, { status: "PAUSED" });
       if (!paused.success) throw new Error("Meta hat das Pausieren des neuen Adsets nicht bestaetigt.");
@@ -347,7 +354,9 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
                 throw new Error("Meta hat das ausgewaehlte Lead-Formular fuer das Creative nicht bestaetigt. Anzeigenerstellung angehalten; bitte das Formular und Creative in Meta pruefen.");
               ad.leadFormVerified = true;
             }
-            if (!ad.adId && await ensureCreatedAdsetPaused(state.adsetId!)) {
+            const checkVideoFeed = input.settings.placements?.mode === "advantage" &&
+              isSingleVerticalVideo(group, files.find((file) => file.id === group.storyFileId));
+            if (!ad.adId && await ensureCreatedAdsetPaused(state.adsetId!, checkVideoFeed)) {
               ad.adId = await createObject(`ad:${group.id}`, `${metaAccountId}/ads`, {
                 name: group.name,
                 adset_id: state.adsetId,

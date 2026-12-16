@@ -187,6 +187,30 @@ beforeEach(() => {
 });
 
 describe("resumable paused batch worker", () => {
+  it.each([
+    { targeting: { geo_locations: { countries: ["DE"] } }, allowed: true },
+    { targeting: { publisher_platforms: ["facebook"], facebook_positions: ["feed", "story"] }, allowed: true },
+    { targeting: { facebook_positions: ["story", "facebook_reels"] }, allowed: false },
+    { targeting: { publisher_platforms: ["instagram"] }, allowed: false },
+    { targeting: undefined, allowed: false }
+  ])("checks Facebook feed availability on the paused adset for one vertical video: %j", async ({ targeting, allowed }) => {
+    row.state.adsetId = "100";
+    row.payload.input.settings.placements = { mode: "advantage" };
+    row.payload.input.activate = true;
+    row.payload.input.groups = [{ ...launchInput.groups[0], feedFileId: null, storyFileId: story.id }];
+    row.payload.files = [{ ...story, kind: "video", mimeType: "video/mp4" }];
+    row.state.media.story = { videoId: "123", ready: true };
+    row.state.ads["ad-1"] = { creativeId: "200" };
+    mocks.request.mockResolvedValueOnce({ status: "PAUSED", targeting });
+    await processBatchLaunch("client", "job");
+    expect(mocks.request).toHaveBeenCalledWith("100?fields=status,targeting");
+    expect(mocks.request.mock.calls.filter(([path]) => path.endsWith("/ads"))).toHaveLength(allowed ? 1 : 0);
+    if (!allowed) {
+      expect(row.status).toBe("failed");
+      expect(row.error).toContain("Facebook-Feed");
+      expect(mocks.request.mock.calls.some(([, body]) => body?.status === "ACTIVE")).toBe(false);
+    }
+  });
   it("sends original bytes and checks the creative before creating an ad", async () => {
     row.state.adsetId = "100";
     row.payload.input.originalMediaOnly = true;
