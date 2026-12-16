@@ -430,6 +430,28 @@ describe("batch creation defaults", () => {
     });
     expect(copy.primaryTexts).toEqual(["", "Second body", "Third body"]);
   });
+  it("defaults a new lone video to centered crops before expanding the descriptions", async () => {
+    const file = { ...story, kind: "video", mimeType: "video/mp4" };
+    mocks.media.mockResolvedValue({ files: [file] });
+    const job = await createBatchLaunch("client", {
+      ...launchInput,
+      copy: { ...launchInput.copy, descriptions: ["One", "Two"] },
+      groups: [{ id: "clip", name: "Clip", feedFileId: null, storyFileId: story.id }]
+    });
+    const payload = mocks.insert.mock.calls[0][0].payload;
+    expect(payload.sourceGroups[0].videoCrops).toEqual({ portrait: 50, square: 50 });
+    expect(payload.input.groups[1].videoCrops).toEqual({ portrait: 50, square: 50 });
+    expect(job.adCount).toBe(2);
+    expect(job.fileCount).toBe(1);
+  });
+  it("blocks oversize crop sources before queueing but permits an explicit original", async () => {
+    mocks.media.mockResolvedValue({ files: [{ ...story, kind: "video", mimeType: "video/mp4", size: 268435457 }] });
+    const group = { id: "clip", name: "Clip", feedFileId: null, storyFileId: story.id };
+    await expect(createBatchLaunch("client", { ...launchInput, groups: [group] })).rejects.toThrow("256 MB");
+    expect(mocks.insert).not.toHaveBeenCalled();
+    await createBatchLaunch("client", { ...launchInput, groups: [{ ...group, videoCrops: null }] });
+    expect(mocks.insert.mock.calls[0][0].payload.input.groups[0].videoCrops).toBeNull();
+  });
   it("plans five ads for a matched pair, keeps two unique uploads and ignores client description overrides", async () => {
     mocks.media.mockResolvedValue({ files: [feed, story] });
     const descriptions = Array.from({ length: 5 }, (_, i) => `Description ${i + 1}`);

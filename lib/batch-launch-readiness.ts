@@ -18,6 +18,7 @@ export const batchLaunchBlockerTargets = {
   template: "launch-template",
   media: "launch-media",
   imageTooLarge: "launch-media",
+  videoTooLarge: "launch-media",
   matching: "launch-matching-review",
   countries: "country-search",
   invalidPlacements: "launch-placements",
@@ -43,6 +44,7 @@ type Readiness = {
   metaConfigured: boolean;
   mediaReady: boolean;
   imageTooLarge?: boolean;
+  videoTooLarge?: boolean;
   mediaError?: string;
   optionsLoading: boolean;
   optionsError?: string;
@@ -84,6 +86,7 @@ export function getBatchLaunchBlockers(value: Readiness) {
   if (!value.hasTemplate) reasons.push("template");
   if (value.mediaReady && !value.adCount) reasons.push("media");
   if (value.imageTooLarge) reasons.push("imageTooLarge");
+  if (value.videoTooLarge) reasons.push("videoTooLarge");
   if (value.unreviewedMatching) reasons.push("matching");
   if (!value.countries.length) reasons.push("countries");
   const issue = placementIssue(value.placements);

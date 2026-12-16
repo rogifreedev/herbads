@@ -30,7 +30,11 @@ export function originalCreativeFields(kind: BatchMediaFile["kind"], pair: boole
   };
 }
 
-type Asset = { hash?: string; video_id?: string; image_crops?: Record<string, number[][]> };
+type Asset = { hash?: string; video_id?: string; image_crops?: Record<string, number[][]>; adlabels?: { name?: string }[] };
+type VideoRule = {
+  video_label?: { name?: string };
+  customization_spec?: { publisher_platforms?: string[]; facebook_positions?: string[]; instagram_positions?: string[] };
+};
 export type OriginalMediaReadback = {
   id?: string;
   degrees_of_freedom_spec?: { creative_features_spec?: Record<string, { enroll_status?: string }> };
@@ -41,8 +45,28 @@ export type OriginalMediaReadback = {
     link_data?: { image_hash?: string; image_crops?: Asset["image_crops"]; child_attachments?: unknown[] };
     video_data?: { video_id?: string };
   };
-  asset_feed_spec?: { images?: Asset[]; videos?: Asset[]; audios?: unknown[] };
+  asset_feed_spec?: { images?: Asset[]; videos?: Asset[]; audios?: unknown[]; asset_customization_rules?: VideoRule[] };
 };
+
+export function verifyVideoCrops(creative: OriginalMediaReadback, original: BatchUploadedMedia) {
+  const feed = creative.asset_feed_spec;
+  const rules = feed?.asset_customization_rules ?? [];
+  function matches(id: string | undefined, facebook: string[], instagram: string[]) {
+    const labels = feed?.videos?.find((asset) => asset.video_id === id)?.adlabels;
+    return id && rules.some((rule) => {
+      if (!labels?.some((label) => label.name && label.name === rule.video_label?.name)) return false;
+      const spec = rule.customization_spec;
+      if (!facebook.length) return !spec?.publisher_platforms?.length && !spec?.facebook_positions?.length &&
+        !spec?.instagram_positions?.length;
+      return facebook.every((p) => spec?.facebook_positions?.includes(p)) &&
+        instagram.every((p) => spec?.instagram_positions?.includes(p));
+    });
+  }
+  if (!matches(original.videoId, ["story", "facebook_reels"], ["story", "reels"]) ||
+      !matches(original.videoCrops?.portrait?.videoId, ["feed"], ["stream"]) ||
+      !matches(original.videoCrops?.square?.videoId, [], []))
+    throw new Error("Meta hat die Zuordnung der Videos für 9:16, 4:5 und 1:1 nicht bestätigt. Anzeige angehalten.");
+}
 
 // Read the actual creative before creating its ad. A missing reply or an
 // unconfirmed automatic fit must never silently enable a fallback creative.
@@ -76,6 +100,11 @@ export function verifyOriginalMedia(
   if (video?.video_id) videos.push(video);
   const assets = image ? images : videos;
   const expected = ids.map((key) => image ? uploaded[key]?.imageHash : uploaded[key]?.videoId);
+  if (group.videoCrops) {
+    const original = uploaded[ids[0]];
+    verifyVideoCrops(creative, original);
+    expected.push(original.videoCrops?.portrait?.videoId, original.videoCrops?.square?.videoId);
+  }
   const actual = new Set(assets.map((asset) => image ? asset.hash : asset.video_id));
   if ((image ? videos : images).length || actual.size !== new Set(expected).size ||
       expected.some((key) => !key || !actual.has(key)))

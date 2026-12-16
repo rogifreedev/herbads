@@ -481,7 +481,7 @@ describe("paused adset payloads", () => {
 describe("Meta creative payloads", () => {
   const group: BatchAdGroup = { id: "ad-1", name: "Ad", feedFileId: "feed", storyFileId: "story" };
   const portrait = { ...feed, height: 1350 };
-  it("uses each standalone vertical video across the entire ad set even with a stories-only source", () => {
+  it("keeps the single video payload for legacy jobs and uploads without crops", () => {
     const files = ["a", "b", "c"].map((id) => ({
       ...story, id, name: id + "_9x16.mp4", path: id + "_9x16.mp4", mimeType: "video/mp4", kind: "video" as const
     }));

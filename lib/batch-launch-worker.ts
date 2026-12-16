@@ -5,8 +5,10 @@ import { getBatchLaunchJob, mapLaunchJob, type BatchLaunchJobRow } from "@/lib/b
 import { downloadBatchMedia } from "@/lib/batch-launch-drive";
 import { isRetryableDriveDownloadError } from "@/lib/batch-drive-download";
 import { prepareBatchImage } from "@/lib/batch-image-upload";
-import { allowsFacebookFeed, isSingleVerticalVideo } from "@/lib/batch-placements";
-import { ORIGINAL_MEDIA_FIELDS, verifyOriginalMedia, type OriginalMediaReadback } from "@/lib/batch-original-media";
+import { allowsFacebookFeed, isSingleVerticalVideo, videoCropFormats } from "@/lib/batch-placements";
+import { withCroppedVideo } from "@/lib/batch-video-crop";
+import type { BatchUploadedMedia } from "@/lib/batch-launch-types";
+import { ORIGINAL_MEDIA_FIELDS, verifyOriginalMedia, verifyVideoCrops, type OriginalMediaReadback } from "@/lib/batch-original-media";
 import {
   buildCreativePayload,
   expandBatchDescriptionVariants,
@@ -92,11 +94,32 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
     if (error || !data) throw new Error("Upload-Fortschritt konnte nicht gespeichert werden.");
   }
 
-  async function createObject(operation: string, path: string, values: Record<string, unknown>) {
+  async function createObject(operation: string, path: string, values: Record<string, unknown> | FormData) {
     state.inFlight = operation;
     await persist();
-    const result = await metaLaunchRequest<{ id: string }>(path, values);
+    const result = values instanceof FormData
+      ? await metaLaunchRequest<{ id: string }>(path, values, true)
+      : await metaLaunchRequest<{ id: string }>(path, values);
     return createdId(result);
+  }
+
+  async function pollVideo(media: BatchUploadedMedia, name: string) {
+    state.step = "processing";
+    const result = await metaLaunchRequest<{
+      status?: { video_status?: string };
+      picture?: string;
+      thumbnails?: { data: { uri: string; is_preferred?: boolean }[] };
+    }>(`${media.videoId}?fields=status,picture,thumbnails{uri,is_preferred}`);
+    if (result.status?.video_status === "error")
+      throw new Error(`Meta konnte das Video ${name} nicht verarbeiten.`);
+    if (result.status?.video_status === "ready") {
+      media.thumbnailUrl = result.thumbnails?.data.find((thumb) => thumb.is_preferred)?.uri ??
+        result.thumbnails?.data[0]?.uri ?? result.picture;
+      media.ready = Boolean(media.thumbnailUrl);
+      if (media.ready) state.step = "upload";
+    }
+    if (!media.ready && media.finishedAt && Date.now() - Date.parse(media.finishedAt) > 30 * 60000)
+      throw new Error(`Video ${name} ist bei Meta noch nicht bereit. Bitte spaeter fortsetzen.`);
   }
 
   async function ensureCreatedAdsetPaused(adsetId: string, checkVideoFeed: boolean) {
@@ -282,33 +305,36 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
           media.finished = true;
           media.finishedAt = new Date().toISOString();
         } else {
-          state.step = "processing";
-          const result = await metaLaunchRequest<{
-            status?: { video_status?: string };
-            picture?: string;
-            thumbnails?: { data: { uri: string; is_preferred?: boolean }[] };
-          }>(`${media.videoId}?fields=status,picture,thumbnails{uri,is_preferred}`);
-          if (result.status?.video_status === "error")
-            throw new Error(`Meta konnte das Video ${nextFile.name} nicht verarbeiten.`);
-          if (result.status?.video_status === "ready") {
-            media.thumbnailUrl =
-              result.thumbnails?.data.find((thumb) => thumb.is_preferred)?.uri ??
-              result.thumbnails?.data[0]?.uri ??
-              result.picture;
-            media.ready = Boolean(media.thumbnailUrl);
-          }
-          if (!media.ready && media.finishedAt && Date.now() - Date.parse(media.finishedAt) > 30 * 60000)
-            throw new Error(`Video ${nextFile.name} ist bei Meta noch nicht bereit. Bitte spaeter fortsetzen.`);
+          await pollVideo(media, nextFile.name);
         }
       } else {
         const group = input.groups.find((item) => !state.ads[item.id]?.adId ||
-          (input.originalMediaOnly && !state.ads[item.id]?.originalMediaVerified) ||
+          ((input.originalMediaOnly || item.videoCrops) && !state.ads[item.id]?.originalMediaVerified) ||
           (input.productExtension && state.ads[item.id]?.catalogVerifiedFormat !== "SA_COLLECTION") ||
           (input.aiDisclosure && !state.ads[item.id]?.aiDisclosureVerified) ||
           (payload.creativeDestination?.type === "ON_AD" && !state.ads[item.id]?.leadFormVerified));
         if (group) {
           const ad = (state.ads[group.id] ??= {});
-          if (!ad.creativeId) {
+          // Store each derived ID on the Drive source so retries and description variants share it.
+          const source = group.videoCrops && files.find((file) => file.id === group.storyFileId);
+          const crops = source && (state.media[source.id].videoCrops ??= {});
+          const format = crops && (videoCropFormats.find((key) => !crops[key]?.videoId) ??
+            videoCropFormats.find((key) => !crops[key]?.ready));
+          if (source && crops && format && group.videoCrops) {
+            const crop = (crops[format] ??= {});
+            if (crop.videoId) {
+              await pollVideo(crop, source.name);
+            } else {
+              state.step = "upload";
+              crop.videoId = await withCroppedVideo(source, format, group.videoCrops[format], clientId, (blob, name) => {
+                const form = new FormData();
+                form.set("source", blob, name);
+                form.set("title", name);
+                return createObject(`video:${source.id}:${format}`, `${metaAccountId}/advideos`, form);
+              });
+              crop.finishedAt = new Date().toISOString();
+            }
+          } else if (!ad.creativeId) {
             state.step = "creative";
             ad.creativeId = await createObject(
               `creative:${group.id}`,
@@ -318,14 +344,15 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
           } else {
             state.step = "ad";
             let checked: (OriginalMediaReadback & MetaAiDisclosureCreative) | undefined;
-            if (input.originalMediaOnly && !ad.originalMediaVerified) {
+            if ((input.originalMediaOnly || group.videoCrops) && !ad.originalMediaVerified) {
               const fields = ORIGINAL_MEDIA_FIELDS + (input.aiDisclosure ? ",generative_asset_spec" : "");
               checked = await metaLaunchRequest<OriginalMediaReadback & MetaAiDisclosureCreative>(
                 `${ad.creativeId}?fields=${fields}`
               );
               const feed = files.find((file) => file.id === group.feedFileId);
               const crop = feed && squareCropForFeed(feed, group.squareCropPosition, state.media[feed.id].imageSize);
-              verifyOriginalMedia(checked, ad.creativeId, group, state.media, crop);
+              if (input.originalMediaOnly) verifyOriginalMedia(checked, ad.creativeId, group, state.media, crop);
+              else if (source) verifyVideoCrops(checked, state.media[source.id]);
               ad.originalMediaVerified = true;
             }
             if (input.aiDisclosure && !ad.aiDisclosureVerified) {

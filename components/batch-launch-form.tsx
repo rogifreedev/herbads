@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { BatchPlacementPicker } from "@/components/batch-placement-picker";
-import { allowsFacebookFeed, defaultPlacements, isSingleVerticalVideo, placementIssue, type BatchPlacements } from "@/lib/batch-placements";
+import { allowsFacebookFeed, defaultPlacements, isSingleVerticalVideo, maxCropSourceBytes, planVideoCrops, placementIssue, type BatchPlacements } from "@/lib/batch-placements";
 import { exceedsOriginalImageLimit } from "@/lib/batch-media-limits";
 import {
   ArrowLeft,
@@ -501,7 +501,8 @@ export function BatchLaunchForm({
     isSingleVerticalVideo(group, context?.files.find((file) => file.id === group.storyFileId))
   );
   const oversizedImages = context?.files.filter((file) => assigned.has(file.id) && exceedsOriginalImageLimit(file)) ?? [];
-  const plannedAds = expandBatchDescriptionVariants(groups, copy);
+  const plannedGroups = planVideoCrops(groups, context?.files ?? []);
+  const plannedAds = expandBatchDescriptionVariants(plannedGroups, copy);
   const unused = context?.files.filter((file) => !assigned.has(file.id)) ?? [];
   const displayNames = new Intl.DisplayNames([locale], { type: "region" });
   const filteredCountries = COUNTRY_CODES.filter((code) =>
@@ -547,6 +548,8 @@ export function BatchLaunchForm({
     metaConfigured: Boolean(context?.metaConfigured),
     mediaReady: Boolean(media),
     imageTooLarge: oversizedImages.length > 0,
+    videoTooLarge: plannedGroups.some((group) => group.videoCrops &&
+      context?.files.some((file) => file.id === group.storyFileId && file.size > maxCropSourceBytes)),
     mediaError,
     optionsLoading,
     optionsError,
@@ -759,16 +762,22 @@ export function BatchLaunchForm({
     }
   }
 
+  function setVideoCrops(groupId: string, videoCrops: BatchAdGroup["videoCrops"]) {
+    setGroups((current) => current.map((item) => item.id === groupId ? { ...item, videoCrops } : item));
+  }
+
   function assignFile(groupId: string, slot: "feedFileId" | "storyFileId", fileId: string) {
     setGroups((current) =>
       current
         .map((group) => {
           if (group.id === groupId) return {
             ...group, [slot]: fileId || null, matchMethod: undefined,
+            videoCrops: undefined,
             squareCropPosition: slot === "feedFileId" ? undefined : group.squareCropPosition
           };
           return {
             ...group,
+            videoCrops: group.storyFileId === fileId ? undefined : group.videoCrops,
             matchMethod: group.feedFileId === fileId || group.storyFileId === fileId ? undefined : group.matchMethod,
             feedFileId: group.feedFileId === fileId ? null : group.feedFileId,
             squareCropPosition: group.feedFileId === fileId ? undefined : group.squareCropPosition,
@@ -809,7 +818,7 @@ export function BatchLaunchForm({
           productExtension,
           originalMediaOnly,
           aiDisclosure,
-          groups
+          groups: plannedGroups
         })
       });
       setJob(result.job);
@@ -1841,7 +1850,7 @@ export function BatchLaunchForm({
                         {t("resetMatching")}
                       </Button>
                     </div>
-                    {groups.map((group) => {
+                    {plannedGroups.map((group) => {
                       const variantCount = expandBatchDescriptionVariants([group], copy).length;
                       const feedFile = context.files.find((file) => file.id === group.feedFileId);
                       const cropPosition = group.squareCropPosition ?? 50;
@@ -1849,7 +1858,8 @@ export function BatchLaunchForm({
                       const storyFile = context.files.find((file) => file.id === group.storyFileId);
                       const kind = (feedFile ?? storyFile)?.kind;
                       const verticalOnly = isSingleVerticalVideo(group, storyFile);
-                      const reuseVideo = verticalOnly && feedEnabled;
+                      const crops = group.videoCrops;
+                      const reuseVideo = verticalOnly && feedEnabled && !crops;
                       return (
                         <div
                           key={group.id}
@@ -1943,7 +1953,13 @@ export function BatchLaunchForm({
                               />
                             </details>
                           </div>
-                          <div className={`grid min-w-0 grid-cols-2 gap-3 ${squareCrop ? "sm:grid-cols-3" : ""}`}>
+                          <div className={`grid min-w-0 grid-cols-2 gap-3 ${squareCrop || crops ? "sm:grid-cols-3" : ""}`}>
+                            {crops && storyFile ? (
+                              <div className="col-span-2 min-w-0 space-y-2 sm:col-span-1">
+                                <VideoCropPreview file={storyFile} label={t("videoPlacement.square")} name={group.name}
+                                  position={crops.square} onChange={(square) => setVideoCrops(group.id, { ...crops, square })} />
+                              </div>
+                            ) : null}
                             {squareCrop && feedFile ? (
                               <div className="col-span-2 min-w-0 space-y-2 sm:col-span-1">
                                 <Label htmlFor={`crop-${group.id}`}>{t("squareCrop")}</Label>
@@ -1982,6 +1998,10 @@ export function BatchLaunchForm({
                             ) : null}
                             {(["feedFileId", "storyFileId"] as const).map((slot) => (
                               <div key={slot} className="min-w-0 space-y-2">
+                                {slot === "feedFileId" && crops && storyFile ? (
+                                  <VideoCropPreview file={storyFile} portrait label={t("videoPlacement.portrait")} name={group.name}
+                                    position={crops.portrait} onChange={(portrait) => setVideoCrops(group.id, { ...crops, portrait })} />
+                                ) : (<>
                                 <Label htmlFor={`${group.id}-${slot}`}>
                                   {slot === "storyFileId" ? t("story") : verticalOnly ? t("videoPlacement.feed")
                                     : squareCrop ? t("portraitFeed") : t("feed")}
@@ -1990,13 +2010,16 @@ export function BatchLaunchForm({
                                   file={slot === "storyFileId" || reuseVideo ? storyFile : feedFile}
                                   empty={verticalOnly && !feedEnabled ? t("videoPlacement.excluded") : t("noVariant")}
                                 />
+                                </>)}
                                 <select
                                   id={`${group.id}-${slot}`}
+                                  aria-label={slot === "feedFileId" && crops ? t("feed") : undefined}
                                   className={selectClass}
                                   value={group[slot] ?? ""}
                                   onChange={(event) => assignFile(group.id, slot, event.target.value)}
                                 >
-                                  <option value="">{slot === "feedFileId" && reuseVideo ? t("videoPlacement.sameVideo") : t("noVariant")}</option>
+                                  <option value="">{slot === "feedFileId" && crops ? t("videoPlacement.derived")
+                                    : slot === "feedFileId" && reuseVideo ? t("videoPlacement.sameVideo") : t("noVariant")}</option>
                                   {context.files
                                     .filter(
                                       (file) =>
@@ -2015,10 +2038,20 @@ export function BatchLaunchForm({
                               </div>
                             ))}
                             {verticalOnly ? (
-                              <p className="col-span-full text-xs text-muted-foreground">
-                                {t(!feedEnabled ? "videoPlacement.feedExcluded" : placements.mode === "advantage"
-                                  ? "videoPlacement.automatic" : "videoPlacement.selected")}
-                              </p>
+                              <div className="col-span-full space-y-1">
+                                <label className="flex items-center gap-2 text-sm">
+                                  <input type="checkbox" className="accent-primary" checked={!!crops}
+                                    onChange={(event) => setVideoCrops(group.id, event.target.checked ? undefined : null)} />
+                                  {t("videoPlacement.crop")}
+                                </label>
+                                <p className="text-xs text-muted-foreground">
+                                  {t(crops ? "videoPlacement.explanation" : placements.mode === "advantage"
+                                    ? "videoPlacement.automatic" : "videoPlacement.selected")}
+                                </p>
+                                {!feedEnabled ? <p className="text-xs text-amber-600">{t("videoPlacement.feedExcluded")}</p> : null}
+                                {crops && storyFile && storyFile.size > maxCropSourceBytes ?
+                                  <p className="text-xs text-destructive">{t("blockers.videoTooLarge")}</p> : null}
+                              </div>
                             ) : null}
                           </div>
                         </div>
@@ -2214,6 +2247,30 @@ function Field({ label, id, children }: { label: string; id: string; children: R
       </Label>
       {children}
     </div>
+  );
+}
+
+function VideoCropPreview({ file, name, label, position, portrait, onChange }: {
+  file: BatchMediaFile; name: string; label: string; position: number; portrait?: boolean; onChange: (value: number) => void;
+}) {
+  const t = useTranslations("batchLaunch");
+  return (
+    <>
+      <span className="text-sm font-medium">{label}</span>
+      <div className="flex h-40 items-center justify-center rounded-md bg-muted/20">
+        <div className={`relative w-full overflow-hidden rounded-md ${portrait ? "aspect-[4/5] max-w-32" : "aspect-square max-w-40"}`}>
+          {file.thumbnailUrl ? (
+            <Image src={file.thumbnailUrl} alt={`${label} · ${file.name}`} fill unoptimized sizes="160px"
+              className="object-cover" style={{ objectPosition: `50% ${position}%` }} />
+          ) : <span className="flex h-full items-center justify-center text-xs text-muted-foreground">{t("noCropPreview")}</span>}
+        </div>
+      </div>
+      <div className="flex justify-between text-xs text-muted-foreground">
+        <span>{t("cropTop")}</span><span>{t("cropBottom")}</span>
+      </div>
+      <input type="range" min={0} max={100} value={position} className="block w-full cursor-pointer accent-primary"
+        aria-label={`${label} · ${name}`} onChange={(event) => onChange(event.currentTarget.valueAsNumber)} />
+    </>
   );
 }
 

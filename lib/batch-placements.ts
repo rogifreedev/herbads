@@ -20,10 +20,27 @@ export type BatchPlacements =
 
 export const defaultPlacements = { mode: "advantage" } as const;
 
-// The story slot identifies the file's aspect ratio. Only a genuine pair
-// creates asset_customization_rules. One video serves the entire ad set.
+// The story slot identifies the source aspect ratio, not a targeting restriction.
 export function isSingleVerticalVideo(group: BatchAdGroup, file?: BatchMediaFile) {
-  return !group.feedFileId && !!group.storyFileId && file?.id === group.storyFileId && file.kind === "video";
+  return !group.feedFileId && !!group.storyFileId && file?.id === group.storyFileId &&
+    file.kind === "video" && file.placement === "story";
+}
+
+export const videoCropFormats = ["portrait", "square"] as const;
+export const maxCropSourceBytes = 256 * 1024 * 1024;
+
+// Resolve defaults only when planning a new upload. Queued jobs keep their saved plan.
+export function planVideoCrops(groups: BatchAdGroup[], files: BatchMediaFile[]): BatchAdGroup[] {
+  const byId = new Map(files.map((file) => [file.id, file]));
+  return groups.map((group) => {
+    const file = byId.get(group.storyFileId ?? "");
+    if (!isSingleVerticalVideo(group, file)) return { ...group, videoCrops: undefined };
+    if (group.videoCrops === null) return group;
+    const crops = group.videoCrops ?? { portrait: 50, square: 50 };
+    if (videoCropFormats.some((key) => !Number.isInteger(crops[key]) || crops[key] < 0 || crops[key] > 100))
+      throw new Error("Ungültige Position für den Videozuschnitt.");
+    return { ...group, videoCrops: { portrait: crops.portrait, square: crops.square } };
+  });
 }
 
 export function allowsFacebookFeed(targeting: unknown) {

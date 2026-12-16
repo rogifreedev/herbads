@@ -12,6 +12,7 @@ export function originalBatchGroups(groups: BatchAdGroup[], expanded: boolean): 
       primaryText: group.primaryText,
       matchMethod: group.matchMethod,
       squareCropPosition: group.squareCropPosition,
+      videoCrops: group.videoCrops,
       feedFileId: group.feedFileId,
       storyFileId: group.storyFileId
     }];

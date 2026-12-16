@@ -23,6 +23,8 @@ export type BatchAdGroup = {
   matchMethod?: "visual";
   /** Position within the vertical overflow of a 4:5 image, from top (0) to bottom (100). */
   squareCropPosition?: number;
+  /** Vertical offsets in percent. null explicitly keeps one video for every placement. */
+  videoCrops?: Record<"portrait" | "square", number> | null;
   feedFileId: string | null;
   storyFileId: string | null;
 };
@@ -158,6 +160,7 @@ export type BatchCatalogWarning = "assignedCatalogsUnavailable" | "ownedCatalogs
 export type BatchCatalogDiscovery = { catalogs: BatchCatalogOption[]; warnings?: BatchCatalogWarning[] };
 
 export type BatchUploadedMedia = {
+  videoCrops?: Partial<Record<"portrait" | "square", BatchUploadedMedia>>;
   imageHash?: string;
   imageSize?: { width: number; height: number };
   videoId?: string;

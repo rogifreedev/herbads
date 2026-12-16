@@ -4,6 +4,7 @@ import { driveRequest, fetchDriveMetadata } from "@/lib/google-drive-auth";
 import { fetchDriveDownload } from "@/lib/batch-drive-download";
 import { MAX_BATCH_FILES, mediaPlacement } from "@/lib/batch-launch-plan";
 import { MAX_SOURCE_IMAGE_BYTES, MAX_TRANSFER_BYTES, MAX_VIDEO_BYTES } from "@/lib/batch-media-limits";
+import { maxCropSourceBytes } from "@/lib/batch-placements";
 import type { BatchMediaFile } from "@/lib/batch-launch-types";
 
 type DriveFile = {
@@ -122,9 +123,19 @@ export async function downloadBatchMedia(file: BatchMediaFile, start = 0, end = 
 export async function downloadBatchImage(file: BatchMediaFile, destination: string, clientId?: string) {
   if (file.kind !== "image" || !["image/jpeg", "image/png"].includes(file.mimeType))
     throw new Error("Nur JPEG- und PNG-Bilder koennen vorbereitet werden.");
+  await downloadToFile(file, destination, MAX_SOURCE_IMAGE_BYTES, clientId);
+}
+
+export async function downloadCropSource(file: BatchMediaFile, destination: string, clientId: string) {
+  if (file.kind !== "video" || !["video/mp4", "video/quicktime"].includes(file.mimeType))
+    throw new Error("Nur MP4- und MOV-Videos können zugeschnitten werden.");
+  await downloadToFile(file, destination, maxCropSourceBytes, clientId);
+}
+
+async function downloadToFile(file: BatchMediaFile, destination: string, limit: number, clientId?: string) {
   const output = await open(destination, "wx");
   try {
-    await readDriveRange(file, 0, file.size, MAX_SOURCE_IMAGE_BYTES, clientId, async (value) => {
+    await readDriveRange(file, 0, file.size, limit, clientId, async (value) => {
       await output.writeFile(value);
     });
   } finally {

@@ -290,9 +290,9 @@ export function validateGroups(groups: BatchAdGroup[], files: BatchMediaFile[]) 
 
 export function expandBatchDescriptionVariants(groups: BatchAdGroup[], copy: BatchLaunchCopy): BatchAdGroup[] {
   const descriptions = copyVariants(copy).descriptions;
-  return groups.flatMap(({ id, name, primaryText, matchMethod, feedFileId, storyFileId, squareCropPosition }) => {
-    const group = { id, name, primaryText, matchMethod, feedFileId, storyFileId, squareCropPosition };
-    if (!feedFileId || !storyFileId || descriptions.length < 2) return [group];
+  return groups.flatMap(({ id, name, primaryText, matchMethod, feedFileId, storyFileId, squareCropPosition, videoCrops }) => {
+    const group = { id, name, primaryText, matchMethod, feedFileId, storyFileId, squareCropPosition, videoCrops };
+    if ((!feedFileId && !videoCrops) || !storyFileId || descriptions.length < 2) return [group];
     // Meta rejects multiple descriptions bound to the same placement rule. Reuse the uploaded pair per variant.
     return descriptions.map((description, index) => {
       const suffix = ` - D${index + 1}`;
@@ -575,7 +575,7 @@ export function buildCreativePayload(
   const story: Record<string, unknown> = { page_id: copy.pageId };
   if (copy.instagramId) story.instagram_user_id = copy.instagramId;
   const base = { name: group.name, object_story_spec: story, url_tags: copy.urlTags,
-    ...(originalMediaOnly ? originalCreativeFields(file.kind, selected.length === 2) : productExtensionCreativeFields(productExtension)),
+    ...(originalMediaOnly ? originalCreativeFields(file.kind, selected.length === 2 || !!group.videoCrops) : productExtensionCreativeFields(productExtension)),
     ...aiDisclosureCreativeFields(aiDisclosure) };
   const link = destination.type === "ON_AD" ? LEAD_FORM_PLACEHOLDER_LINK : copy.landingUrl;
   const cta = {
@@ -587,7 +587,7 @@ export function buildCreativePayload(
     destination.type === "ON_AD"
       ? { type: copy.callToAction, value: { link, lead_gen_form_id: destination.leadFormId } }
       : cta;
-  if (selected.length === 1) {
+  if (selected.length === 1 && !group.videoCrops) {
     const media = uploaded[selected[0]];
     if (file.kind === "image")
       story.link_data = {
@@ -621,6 +621,24 @@ export function buildCreativePayload(
       ? { hash: uploaded[id].imageHash, ...(id === group.feedFileId && squareCrop && { image_crops: squareCrop }) }
       : { video_id: uploaded[id].videoId, thumbnail_url: uploaded[id].thumbnailUrl })
   }));
+  if (group.videoCrops) {
+    const original = uploaded[file.id];
+    const crops = original.videoCrops;
+    const ids = new Set([original.videoId]);
+    for (const key of ["portrait", "square"] as const) {
+      const crop = crops?.[key];
+      if (!crop?.ready || !crop.thumbnailUrl || !crop.videoId || ids.has(crop.videoId))
+        throw new Error("Die Videozuschnitte sind noch nicht vollständig.");
+      ids.add(crop.videoId);
+      assets.push({ adlabels: [{ name: key === "portrait" ? "batch_feed" : "batch_square" }],
+        video_id: crop.videoId, thumbnail_url: crop.thumbnailUrl });
+    }
+  }
+  const textLabels = {
+    body_label: { name: "batch_bodies" },
+    title_label: { name: "batch_titles" },
+    description_label: { name: "batch_descriptions" }
+  };
   return {
     ...base,
     asset_feed_spec: {
@@ -637,9 +655,7 @@ export function buildCreativePayload(
       asset_customization_rules: [
         {
           priority: 1,
-          body_label: { name: "batch_bodies" },
-          title_label: { name: "batch_titles" },
-          description_label: { name: "batch_descriptions" },
+          ...textLabels,
           [label]: { name: "batch_story" },
           customization_spec: {
             publisher_platforms: ["facebook", "instagram"],
@@ -647,12 +663,20 @@ export function buildCreativePayload(
             instagram_positions: ["story", "reels"]
           }
         },
-        {
+        ...(group.videoCrops ? [{
           priority: 2,
-          [label]: { name: "batch_feed" },
-          body_label: { name: "batch_bodies" },
-          title_label: { name: "batch_titles" },
-          description_label: { name: "batch_descriptions" },
+          video_label: { name: "batch_feed" },
+          ...textLabels,
+          customization_spec: {
+            publisher_platforms: ["facebook", "instagram"],
+            facebook_positions: ["feed"],
+            instagram_positions: ["stream"]
+          }
+        }] : []),
+        {
+          priority: group.videoCrops ? 3 : 2,
+          [label]: { name: group.videoCrops ? "batch_square" : "batch_feed" },
+          ...textLabels,
           customization_spec: { age_min: 13, age_max: 65 }
         }
       ]

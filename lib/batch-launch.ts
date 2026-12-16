@@ -1,5 +1,5 @@
 import "server-only";
-import { defaultPlacements } from "@/lib/batch-placements";
+import { defaultPlacements, maxCropSourceBytes, planVideoCrops } from "@/lib/batch-placements";
 import { exceedsOriginalImageLimit } from "@/lib/batch-media-limits";
 import { BATCH_CACHE_TAGS, expireCacheTags } from "@/lib/cache-tags";
 import { normalizeBatchCopy } from "@/lib/batch-launch-copy";
@@ -596,8 +596,11 @@ export async function createBatchLaunch(clientId: string, input: BatchLaunchInpu
   const oversized = files.find(exceedsOriginalImageLimit);
   if (oversized)
     throw new Error(`Bitte das Bild mit maximal 28 MB und 100 Megapixeln exportieren. HerbAds skaliert nicht. Datei: ${oversized.path}`);
-  const sourceGroups = structuredClone(input.groups);
-  input = { ...input, groups: expandBatchDescriptionVariants(input.groups, input.copy) };
+  const sourceGroups = planVideoCrops(input.groups, files);
+  if (sourceGroups.some((group) => group.videoCrops && files.some((f) =>
+    f.id === group.storyFileId && f.size > maxCropSourceBytes)))
+    throw new Error("Für den Videozuschnitt sind maximal 256 MB möglich. Bitte ein Feed-Video zuordnen oder das Original wählen.");
+  input = { ...input, groups: expandBatchDescriptionVariants(sourceGroups, input.copy) };
   validateLaunchActivation(input.activate, campaign, input.activationBudget);
   const adsetPayload = buildAdSetPayload(input.name, campaign, template, input.settings, account.currency,
     { destinationMode, pageId: input.copy.pageId, websiteConversion });

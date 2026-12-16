@@ -1,0 +1,72 @@
+import { execFileSync } from "node:child_process";
+import { writeFile } from "node:fs/promises";
+import ffmpeg from "ffmpeg-static";
+import { describe, expect, it, vi } from "vitest";
+import { videoCropRect, withCroppedVideo } from "@/lib/batch-video-crop";
+import { planVideoCrops } from "@/lib/batch-placements";
+import { buildCreativePayload, expandBatchDescriptionVariants, groupBatchMedia } from "@/lib/batch-launch-plan";
+import { verifyOriginalMedia, type OriginalMediaReadback } from "@/lib/batch-original-media";
+import { copy, feed, story } from "./batch-launch-fixtures";
+
+const download = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/batch-launch-drive", () => ({ downloadCropSource: download }));
+const video = { ...story, kind: "video" as const, mimeType: "video/mp4", name: "Clip.mp4" };
+const [single] = groupBatchMedia([video]);
+const [group] = planVideoCrops([single], [video]);
+const asset = (videoId: string) => ({ videoId, thumbnailUrl: `https://example.com/${videoId}.jpg`, ready: true });
+const uploaded = { story: { ...asset("1"), videoCrops: { portrait: asset("2"), square: asset("3") } } };
+
+describe("single vertical batch videos", () => {
+  it("plans two independent crops per motif, respecting opt-outs, images and supplied pairs", () => {
+    expect(group.videoCrops).toEqual({ portrait: 50, square: 50 });
+    expect(planVideoCrops([{ ...single, videoCrops: null }], [video])[0].videoCrops).toBeNull();
+    expect(planVideoCrops([group], [story])[0].videoCrops).toBeUndefined();
+    expect(planVideoCrops([{ ...group, feedFileId: "feed" }], [video, { ...feed, kind: "video" }])[0].videoCrops).toBeUndefined();
+    expect(() => planVideoCrops([{ ...single, videoCrops: { portrait: 101, square: 30 } }], [video])).toThrow();
+    const ads = expandBatchDescriptionVariants([group], { ...copy, descriptions: ["A", "B"] });
+    expect(ads.map((ad) => ad.videoCrops)).toEqual([group.videoCrops, group.videoCrops]);
+    expect(videoCropRect(video, "portrait", 50)).toEqual({ w: 1080, h: 1350, x: 0, y: 285 });
+    expect(videoCropRect(video, "square", 50)).toEqual({ w: 1080, h: 1080, x: 0, y: 420 });
+  });
+
+  it("requires three distinct IDs in their intended placements, with automatic cropping off", () => {
+    const creative = { id: "200", ...buildCreativePayload(group, [video], uploaded, copy) } as OriginalMediaReadback;
+    expect(creative.degrees_of_freedom_spec?.creative_features_spec?.video_auto_crop?.enroll_status).toBe("OPT_OUT");
+    expect(creative.degrees_of_freedom_spec?.creative_features_spec?.pac_relaxation?.enroll_status).toBe("OPT_OUT");
+    const spec = creative.asset_feed_spec!;
+    expect(spec.videos?.map((v) => [v.video_id, v.adlabels?.[0].name])).toEqual([
+      ["1", "batch_story"], ["2", "batch_feed"], ["3", "batch_square"]
+    ]);
+    expect(() => verifyOriginalMedia(creative, "200", group, uploaded)).not.toThrow();
+    spec.videos![1].video_id = "3";
+    spec.videos![2].video_id = "2";
+    expect(() => verifyOriginalMedia(creative, "200", group, uploaded)).toThrow(/Zuordnung/);
+    expect(() => buildCreativePayload(group, [video], { story: asset("1") }, copy)).toThrow(/Videozuschnitte/);
+  });
+
+  it.each(["portrait", "square"] as const)("encodes a real %s MP4 with the correct pixels and optional audio", async (format) => {
+    const portrait = format === "portrait";
+    const input = execFileSync(ffmpeg!, [
+      "-v", "error", "-f", "lavfi", "-i", "color=black:s=1080x1920:r=5,drawbox=y=0:h=960:color=white:t=fill",
+      ...(portrait ? ["-f", "lavfi", "-i", "sine=frequency=440"] : []),
+      "-t", "0.6", "-c:v", "libx264", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1"
+    ]);
+    download.mockImplementationOnce((_: unknown, path: string) => writeFile(path, input));
+    await withCroppedVideo(video, format, portrait ? 0 : 100, "client", async (blob, name) => {
+      expect(name).toBe(portrait ? "Clip_4x5.mp4" : "Clip_1x1.mp4");
+      const form = new FormData();
+      form.set("source", blob, name);
+      const parsed = await new Response(form).formData();
+      const bytes = Buffer.from(await (parsed.get("source") as File).arrayBuffer());
+      const pixels = execFileSync(ffmpeg!, [
+        "-v", "error", "-i", "pipe:0", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"
+      ], { input: bytes, maxBuffer: 2_000_000 });
+      expect(pixels.length).toBe(1080 * (portrait ? 1350 : 1080));
+      const edge = (portrait ? 960 : 120) * 1080;
+      expect(pixels[edge - 1080]).toBeGreaterThan(240);
+      expect(pixels[edge + 1080]).toBeLessThan(15);
+      if (portrait) expect(execFileSync(ffmpeg!, ["-v", "error", "-i", "pipe:0", "-map", "0:a", "-f", "s16le", "pipe:1"],
+        { input: bytes }).length).toBeGreaterThan(40000);
+    });
+  }, 20_000);
+});

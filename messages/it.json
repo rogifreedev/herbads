@@ -32,6 +32,11 @@
       }
     },
     "videoPlacement": {
+      "portrait": "Feed · 4:5",
+      "square": "Altri · 1:1",
+      "derived": "Ritagliato dal video 9:16",
+      "crop": "Ritaglia i formati 4:5 e 1:1 dal video 9:16",
+      "explanation": "HerbAds ritaglia entrambi i formati senza ridimensionarli. I feed di Facebook e Instagram usano il 4:5, le storie e i reel usano l’originale. Il formato 1:1 è previsto per gli altri posizionamenti idonei.",
       "feed": "Feed di Facebook",
       "sameVideo": "Stesso video 9:16",
       "excluded": "Feed escluso",
@@ -42,7 +47,7 @@
     },
     "originalMedia": {
       "label": "Usa solo i contenuti originali di Google Drive",
-      "enabled": "HerbAds carica le immagini senza ridimensionarle e disattiva gli adattamenti automatici di Meta. Il ritaglio 1:1 scelto viene mantenuto. La visualizzazione può variare in base al dispositivo.",
+      "enabled": "HerbAds usa i file di Drive e i ritagli selezionati senza ridimensionarli e disattiva gli adattamenti automatici di Meta. La visualizzazione può variare in base al dispositivo.",
       "disabled": "HerbAds carica le immagini nelle dimensioni originali. Meta può adattare i contenuti automaticamente.",
       "catalogActive": "Disattiva prima gli articoli del catalogo per usare solo i contenuti di Drive.",
       "catalogOff": "Disattiva questa opzione per aggiungere articoli del catalogo.",
@@ -142,6 +147,7 @@
     "identityPending": "Verifica in corso: {id}",
     "blockersTitle": "Da completare prima della creazione:",
     "blockers": {
+      "videoTooLarge": "Per i video oltre 256 MB, assegna un video per il feed o disattiva il ritaglio.",
       "imageTooLarge": "Rimuovi le immagini troppo grandi o esportale con un massimo di 28 MB e 100 megapixel. HerbAds non le ridimensiona.",
       "invalidPlacements": "Verifica i posizionamenti.",
       "facebookRequired": "Seleziona almeno un posizionamento Facebook.",

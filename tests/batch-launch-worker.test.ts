@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   getJob: vi.fn(),
   request: vi.fn(),
   download: vi.fn(),
+  crop: vi.fn(),
   prepareImage: vi.fn(),
   database: vi.fn(),
   revalidate: vi.fn()
@@ -19,6 +20,7 @@ vi.mock("@/lib/meta/batch-identities", () => ({ getLiveBatchIdentities: async ()
 vi.mock("@/lib/meta/batch-catalogs", () => ({ validateLiveBatchProductExtension: async () => undefined }));
 vi.mock("@/lib/supabase/service-role", () => ({ createSupabaseServiceRoleClient: mocks.database }));
 vi.mock("@/lib/batch-launch-drive", () => ({ downloadBatchMedia: mocks.download }));
+vi.mock("@/lib/batch-video-crop", () => ({ withCroppedVideo: mocks.crop }));
 vi.mock("@/lib/batch-image-upload", () => ({ prepareBatchImage: mocks.prepareImage }));
 vi.mock("@/lib/batch-launch", async (original) => ({
   ...(await original<typeof import("@/lib/batch-launch")>()),
@@ -187,6 +189,40 @@ beforeEach(() => {
 });
 
 describe("resumable paused batch worker", () => {
+  it("persists both cropped uploads and reuses their processed IDs for each description", async () => {
+    row.state.adsetId = "100";
+    row.payload.input.originalMediaOnly = true;
+    row.payload.descriptionVariantsExpanded = true;
+    row.payload.input.groups = ["A", "B"].map((id) => ({
+      id, name: id, feedFileId: null, storyFileId: story.id, description: id, videoCrops: { portrait: 22, square: 71 }
+    }));
+    row.payload.files = [{ ...story, kind: "video", mimeType: "video/mp4" }];
+    row.state.media.story = { videoId: "123", thumbnailUrl: "original.jpg", ready: true };
+    mocks.crop.mockImplementation(async (_, format, position, client, upload) => {
+      expect(client).toBe("client");
+      expect(position).toBe(format === "portrait" ? 22 : 71);
+      return upload(new Blob(["encoded"]), format + ".mp4");
+    });
+    mocks.request.mockResolvedValueOnce({ id: "124" }).mockResolvedValueOnce({ id: "125" })
+      .mockResolvedValueOnce({ status: { video_status: "processing" } })
+      .mockResolvedValueOnce({ status: { video_status: "ready" }, picture: "feed.jpg" })
+      .mockResolvedValueOnce({ status: { video_status: "ready" }, picture: "square.jpg" });
+    for (let i = 0; i < 5; i++) await processBatchLaunch("client", "job");
+    expect(row.error).toBeNull();
+    expect(row.state.media.story.videoCrops?.square?.videoId).toBe("125");
+    expect(mocks.request.mock.calls[0][1].get("source").name).toBe("portrait.mp4");
+    expect(mocks.request.mock.calls[1][1].get("source").name).toBe("square.mp4");
+    expect(mocks.request.mock.calls.some(([path]) => path.endsWith("/adcreatives"))).toBe(false);
+    await processBatchLaunch("client", "job");
+    const creative = mocks.request.mock.calls[5][1];
+    mocks.request.mockResolvedValueOnce({ id: "200", ...creative });
+    await processBatchLaunch("client", "job");
+    expect(row.state.ads.A.adId).toBe("300");
+    await processBatchLaunch("client", "job");
+    expect(row.state.ads.B.creativeId).toBe("200");
+    expect(mocks.crop).toHaveBeenCalledTimes(2);
+    expect(mocks.request.mock.calls.filter(([path]) => path.endsWith("/advideos"))).toHaveLength(2);
+  });
   it.each([
     { targeting: { geo_locations: { countries: ["DE"] } }, allowed: true },
     { targeting: { publisher_platforms: ["facebook"], facebook_positions: ["feed", "story"] }, allowed: true },
