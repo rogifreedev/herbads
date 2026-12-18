@@ -17,7 +17,7 @@ import {
 } from "@/lib/batch-launch-copy";
 import { productExtensionCreativeFields } from "@/lib/batch-product-extension";
 import { aiDisclosureCreativeFields } from "@/lib/batch-ai-disclosure";
-import { originalCreativeFields } from "@/lib/batch-original-media";
+import { cropLabels, originalCreativeFields } from "@/lib/batch-original-media";
 import { applyBatchPlacements, placementIssue } from "@/lib/batch-placements";
 
 export { extractLeadFormIdFromCreative };
@@ -615,8 +615,9 @@ export function buildCreativePayload(
   if (variants.descriptions.length > 1)
     throw new Error("Formatpaare mit mehreren Beschreibungen muessen als Anzeigenvarianten erstellt werden.");
   const label = file.kind === "image" ? "image_label" : "video_label";
+  const [storyLabel, feedLabel, squareLabel] = group.videoCrops ? cropLabels(uploaded[file.id]) : ["batch_story", "batch_feed"];
   const assets = selected.map((id) => ({
-    adlabels: [{ name: id === group.storyFileId ? "batch_story" : "batch_feed" }],
+    adlabels: [{ name: id === group.storyFileId ? storyLabel : feedLabel }],
     ...(file.kind === "image"
       ? { hash: uploaded[id].imageHash, ...(id === group.feedFileId && squareCrop && { image_crops: squareCrop }) }
       : { video_id: uploaded[id].videoId, thumbnail_url: uploaded[id].thumbnailUrl })
@@ -630,7 +631,7 @@ export function buildCreativePayload(
       if (!crop?.ready || !crop.thumbnailUrl || !crop.videoId || ids.has(crop.videoId))
         throw new Error("Die Videozuschnitte sind noch nicht vollständig.");
       ids.add(crop.videoId);
-      assets.push({ adlabels: [{ name: key === "portrait" ? "batch_feed" : "batch_square" }],
+      assets.push({ adlabels: [{ name: key === "portrait" ? feedLabel : squareLabel }],
         video_id: crop.videoId, thumbnail_url: crop.thumbnailUrl });
     }
   }
@@ -656,7 +657,7 @@ export function buildCreativePayload(
         {
           priority: 1,
           ...textLabels,
-          [label]: { name: "batch_story" },
+          [label]: { name: storyLabel },
           customization_spec: {
             publisher_platforms: ["facebook", "instagram"],
             facebook_positions: ["story", "facebook_reels"],
@@ -665,7 +666,7 @@ export function buildCreativePayload(
         },
         ...(group.videoCrops ? [{
           priority: 2,
-          video_label: { name: "batch_feed" },
+          video_label: { name: feedLabel },
           ...textLabels,
           customization_spec: {
             publisher_platforms: ["facebook", "instagram"],
@@ -675,7 +676,7 @@ export function buildCreativePayload(
         }] : []),
         {
           priority: group.videoCrops ? 3 : 2,
-          [label]: { name: group.videoCrops ? "batch_square" : "batch_feed" },
+          [label]: { name: group.videoCrops ? squareLabel : feedLabel },
           ...textLabels,
           customization_spec: { age_min: 13, age_max: 65 }
         }

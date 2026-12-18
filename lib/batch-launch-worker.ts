@@ -7,6 +7,7 @@ import { isRetryableDriveDownloadError } from "@/lib/batch-drive-download";
 import { prepareBatchImage } from "@/lib/batch-image-upload";
 import { allowsFacebookFeed, isSingleVerticalVideo, videoCropFormats } from "@/lib/batch-placements";
 import { withCroppedVideo } from "@/lib/batch-video-crop";
+import { legacyPreviewIds } from "@/lib/batch-video-previews";
 import type { BatchUploadedMedia } from "@/lib/batch-launch-types";
 import { ORIGINAL_MEDIA_FIELDS, verifyOriginalMedia, verifyVideoCrops, type OriginalMediaReadback } from "@/lib/batch-original-media";
 import {
@@ -362,6 +363,7 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
             }
           } else if (!ad.creativeId) {
             state.step = "creative";
+            if (source) state.media[source.id].uploadBoundLabels = true;
             ad.creativeId = await createObject(
               `creative:${group.id}`,
               `${metaAccountId}/adcreatives`,
@@ -377,8 +379,10 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
               );
               const feed = files.find((file) => file.id === group.feedFileId);
               const crop = feed && squareCropForFeed(feed, group.squareCropPosition, state.media[feed.id].imageSize);
-              if (input.originalMediaOnly) verifyOriginalMedia(checked, ad.creativeId, group, state.media, crop);
-              else if (source) verifyVideoCrops(checked, state.media[source.id]);
+              if (checked.id !== ad.creativeId) throw new Error("Meta hat das erstellte Creative nicht bestätigt.");
+              const previews = source ? await legacyPreviewIds(checked, state.media[source.id]) : undefined;
+              if (input.originalMediaOnly) verifyOriginalMedia(checked, ad.creativeId, group, state.media, crop, previews);
+              else if (source) verifyVideoCrops(checked, state.media[source.id], previews);
               ad.originalMediaVerified = true;
             }
             if (input.aiDisclosure && !ad.aiDisclosureVerified) {

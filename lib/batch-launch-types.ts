@@ -160,6 +160,7 @@ export type BatchCatalogWarning = "assignedCatalogsUnavailable" | "ownedCatalogs
 export type BatchCatalogDiscovery = { catalogs: BatchCatalogOption[]; warnings?: BatchCatalogWarning[] };
 
 export type BatchUploadedMedia = {
+  uploadBoundLabels?: boolean;
   videoCrops?: Partial<Record<"portrait" | "square", BatchUploadedMedia>>;
   imageHash?: string;
   imageSize?: { width: number; height: number };

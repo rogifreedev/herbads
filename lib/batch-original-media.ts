@@ -59,23 +59,33 @@ function thumbnailKey(url?: string) {
   if (protocol === "https:" && hostname.endsWith(".fbcdn.net") && /\/[^/]+\.jpg$/i.test(pathname)) return pathname;
 }
 
-export function verifyVideoCrops(creative: OriginalMediaReadback, original: BatchUploadedMedia) {
+export function cropLabels(original: BatchUploadedMedia) {
+  const names = ["batch_story", "batch_feed", "batch_square"];
+  const sources = [original, original.videoCrops?.portrait, original.videoCrops?.square];
+  return original.uploadBoundLabels ? names.map((name, i) => `${name}_${sources[i]?.videoId}`) : names;
+}
+
+export function verifyVideoCrops(creative: OriginalMediaReadback, original: BatchUploadedMedia, previewIds?: string[]) {
   const feed = creative.asset_feed_spec;
   const rules = feed?.asset_customization_rules ?? [];
   const uploads = [original, original.videoCrops?.portrait, original.videoCrops?.square];
   const expected = uploads.map((item) => item?.videoId);
   const thumbnails = uploads.map((item) => thumbnailKey(item?.thumbnailUrl));
-  const labels = ["batch_story", "batch_feed", "batch_square"];
+  const labels = cropLabels(original);
   const videos = feed?.videos ?? [];
   const ids = videos.map((v) => String(v.video_id ?? ""));
-  // Some creatives are returned with three new video IDs. Only accept that
-  // case with a one-to-one match on both submitted labels and unique thumbnails.
-  const allReissued = ids.every((id) => !expected.includes(id)) &&
-    thumbnails.every(Boolean) && new Set(thumbnails).size === 3;
+  // Meta can issue three new IDs for the creative. New labels carry the
+  // submitted upload ID. Older jobs also need independent thumbnail evidence.
+  const allReissued = ids.every((id) => !expected.includes(id));
   const indices = videos.map((video, i) => {
-    if (!allReissued) return expected.indexOf(ids[i]);
-    const index = thumbnails.indexOf(thumbnailKey(video.thumbnail_url));
-    return index >= 0 && video.adlabels?.some((l) => l.name === labels[index]) ? index : -1;
+    const index = expected.indexOf(ids[i]);
+    if (!allReissued && !original.uploadBoundLabels) return index;
+    if (video.adlabels?.length !== 1) return -1;
+    const role = labels.indexOf(video.adlabels[0].name ?? "");
+    if (role < 0 || (!allReissued && role !== index)) return -1;
+    if (original.uploadBoundLabels || previewIds?.[role] === ids[i]) return role;
+    return thumbnails.every(Boolean) && new Set(thumbnails).size === 3 &&
+      thumbnailKey(video.thumbnail_url) === thumbnails[role] ? role : -1;
   });
   // Match by Meta's label IDs when present. Its readback can split a rule by platform.
   const bindings = rules.map((rule) => {
@@ -120,7 +130,7 @@ export function verifyVideoCrops(creative: OriginalMediaReadback, original: Batc
 // unconfirmed automatic fit must never silently enable a fallback creative.
 export function verifyOriginalMedia(
   creative: OriginalMediaReadback, id: string, group: BatchAdGroup,
-  uploaded: Record<string, BatchUploadedMedia>, crop?: Asset["image_crops"]
+  uploaded: Record<string, BatchUploadedMedia>, crop?: Asset["image_crops"], previewIds?: string[]
 ) {
   const features = creative.degrees_of_freedom_spec?.creative_features_spec;
   const ids = [group.feedFileId, group.storyFileId].filter((key): key is string => !!key);
@@ -147,7 +157,7 @@ export function verifyOriginalMedia(
   const video = creative.object_story_spec?.video_data;
   if (video?.video_id) videos.push(video);
   const assets = image ? images : videos;
-  const expected = group.videoCrops ? verifyVideoCrops(creative, uploaded[ids[0]]) :
+  const expected = group.videoCrops ? verifyVideoCrops(creative, uploaded[ids[0]], previewIds) :
     ids.map((key) => image ? uploaded[key]?.imageHash : uploaded[key]?.videoId);
   const actual = new Set(assets.map((asset) => image ? asset.hash : String(asset.video_id ?? "")));
   if ((image ? videos : images).length || actual.size !== new Set(expected).size ||

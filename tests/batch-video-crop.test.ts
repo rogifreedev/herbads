@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import ffmpeg from "ffmpeg-static";
+import sharp from "sharp";
+import { legacyPreviewIds } from "@/lib/batch-video-previews";
 import { describe, expect, it, vi } from "vitest";
 import { videoCropRect, withCroppedVideo } from "@/lib/batch-video-crop";
 import { planVideoCrops } from "@/lib/batch-placements";
@@ -63,6 +65,43 @@ describe("single vertical batch videos", () => {
     expect(() => verifyOriginalMedia(creative, "200", group, saved)).toThrow(/Zuordnung/);
     videos[0].thumbnail_url = "https://fakefbcdn.net/v/t15/clip_0.jpg";
     expect(() => verifyOriginalMedia(creative, "200", group, saved)).toThrow(/Zuordnung/);
+  });
+  it("binds labels to the actual uploaded IDs independently of Meta copy IDs or array order", () => {
+    const saved = { story: { ...uploaded.story, uploadBoundLabels: true } };
+    const creative = { id: "200", ...buildCreativePayload(group, [video], saved, copy) } as OriginalMediaReadback;
+    const videos = creative.asset_feed_spec!.videos!;
+    expect(videos.map((v) => v.adlabels![0].name)).toEqual(["batch_story_1", "batch_feed_2", "batch_square_3"]);
+    videos.reverse().forEach((v, i) => { v.video_id = String(201 + i); });
+    expect(() => verifyOriginalMedia(creative, "200", group, saved)).not.toThrow();
+    videos[1].adlabels![0].name = "batch_feed_999";
+    expect(() => verifyOriginalMedia(creative, "200", group, saved)).toThrow(/Zuordnung/);
+  });
+  it("checks legacy preview pixels and ratios without following unknown thumbnail hosts", async () => {
+    const saved = structuredClone(uploaded);
+    const inputs = [saved.story, saved.story.videoCrops.portrait, saved.story.videoCrops.square];
+    inputs.forEach((v, i) => { v.thumbnailUrl = `https://a.fbcdn.net/${i}.jpg`; });
+    const creative = { id: "200", ...buildCreativePayload(group, [video], saved, copy) } as OriginalMediaReadback;
+    const videos = creative.asset_feed_spec!.videos!;
+    videos.forEach((v, i) => {
+      v.video_id = String(201 + i);
+      v.thumbnail_url = `https://b.fbcdn.net/copy/${i}.jpg`;
+    });
+    const get = vi.fn(async (url: URL) => {
+      const width = [90, 128, 160][Number(url.pathname.slice(-5, -4))];
+      const bytes = await sharp({ create: { width, height: 160, channels: 3, background: "blue" } }).jpeg().toBuffer();
+      return new Response(new Uint8Array(bytes));
+    });
+    vi.stubGlobal("fetch", get);
+    try {
+      const ids = await legacyPreviewIds(creative, saved.story);
+      expect(ids).toEqual(["201", "202", "203"]);
+      expect(() => verifyOriginalMedia(creative, "200", group, saved, undefined, ids)).not.toThrow();
+      videos[1].thumbnail_url = videos[0].thumbnail_url;
+      expect(await legacyPreviewIds(creative, saved.story)).toBeUndefined();
+      videos[0].thumbnail_url = "https://fakefbcdn.net/0.jpg";
+      expect(await legacyPreviewIds(creative, saved.story)).toBeUndefined();
+      expect(get.mock.calls.some(([url]) => url.hostname === "fakefbcdn.net")).toBe(false);
+    } finally { vi.unstubAllGlobals(); }
   });
   it("verifies split platform rules by ID and rejects a conflicting feed rule", () => {
     const creative = { id: "200", ...buildCreativePayload(group, [video], uploaded, copy) } as OriginalMediaReadback;
