@@ -30,9 +30,12 @@ export function originalCreativeFields(kind: BatchMediaFile["kind"], pair: boole
   };
 }
 
-type Asset = { hash?: string; video_id?: string; image_crops?: Record<string, number[][]>; adlabels?: { name?: string }[] };
+type AssetLabel = { id?: string; name?: string };
+type Asset = { hash?: string; video_id?: string; image_crops?: Record<string, number[][]>; adlabels?: AssetLabel[] };
 type VideoRule = {
-  video_label?: { name?: string };
+  video_label?: AssetLabel;
+  priority?: number;
+  is_default?: boolean;
   customization_spec?: { publisher_platforms?: string[]; facebook_positions?: string[]; instagram_positions?: string[] };
 };
 export type OriginalMediaReadback = {
@@ -51,21 +54,40 @@ export type OriginalMediaReadback = {
 export function verifyVideoCrops(creative: OriginalMediaReadback, original: BatchUploadedMedia) {
   const feed = creative.asset_feed_spec;
   const rules = feed?.asset_customization_rules ?? [];
-  function matches(id: string | undefined, facebook: string[], instagram: string[]) {
-    const labels = feed?.videos?.find((asset) => asset.video_id === id)?.adlabels;
-    return id && rules.some((rule) => {
-      if (!labels?.some((label) => label.name && label.name === rule.video_label?.name)) return false;
-      const spec = rule.customization_spec;
-      if (!facebook.length) return !spec?.publisher_platforms?.length && !spec?.facebook_positions?.length &&
-        !spec?.instagram_positions?.length;
-      return facebook.every((p) => spec?.facebook_positions?.includes(p)) &&
-        instagram.every((p) => spec?.instagram_positions?.includes(p));
-    });
+  const expected = [original.videoId, original.videoCrops?.portrait?.videoId, original.videoCrops?.square?.videoId];
+  const videos = feed?.videos ?? [];
+  // Match by Meta's label IDs when present. Its readback can split a rule by platform.
+  const bindings = rules.map((rule) => {
+    const target = rule.video_label;
+    const bound = videos.filter((v) => v.adlabels?.some((label) =>
+      label.id && target?.id ? label.id === target.id : !!label.name && label.name === target?.name
+    ));
+    return {
+      priority: rule.priority, fallback: rule.is_default, spec: rule.customization_spec,
+      index: bound.length === 1 ? expected.indexOf(bound[0].video_id) : -1
+    };
+  });
+  function assigned(index: number, platform: "facebook" | "instagram", position: string) {
+    const matching = bindings.filter(({ spec }) =>
+      (!spec?.publisher_platforms?.length || spec.publisher_platforms.includes(platform)) &&
+      spec?.[`${platform}_positions`]?.includes(position));
+    return matching.length > 0 && matching.every((binding) => binding.index === index);
   }
-  if (!matches(original.videoId, ["story", "facebook_reels"], ["story", "reels"]) ||
-      !matches(original.videoCrops?.portrait?.videoId, ["feed"], ["stream"]) ||
-      !matches(original.videoCrops?.square?.videoId, [], []))
+  const defaults = bindings.filter(({ spec }) => !spec?.publisher_platforms?.length &&
+    !spec?.facebook_positions?.length && !spec?.instagram_positions?.length);
+  if (new Set(expected).size !== 3 || expected.some((id) => !id || !videos.some((v) => v.video_id === id)) ||
+      !assigned(0, "facebook", "story") || !assigned(0, "facebook", "facebook_reels") ||
+      !assigned(0, "instagram", "story") || !assigned(0, "instagram", "reels") ||
+      !assigned(1, "facebook", "feed") || !assigned(1, "instagram", "stream") ||
+      defaults.length !== 1 || defaults[0].index !== 2) {
+    // Keep diagnostics free of video IDs, thumbnail URLs, copy and account details.
+    console.warn("batch-crop-bindings", JSON.stringify({
+      videos: videos.map((v) => [expected.indexOf(v.video_id), v.adlabels?.length]),
+      rules: bindings.map(({ index, priority, fallback, spec }) =>
+        [index, priority, fallback, spec?.publisher_platforms, spec?.facebook_positions, spec?.instagram_positions])
+    }));
     throw new Error("Meta hat die Zuordnung der Videos für 9:16, 4:5 und 1:1 nicht bestätigt. Anzeige angehalten.");
+  }
 }
 
 // Read the actual creative before creating its ad. A missing reply or an

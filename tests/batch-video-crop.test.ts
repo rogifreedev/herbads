@@ -44,6 +44,21 @@ describe("single vertical batch videos", () => {
     expect(() => buildCreativePayload(group, [video], { story: asset("1") }, copy)).toThrow(/Videozuschnitte/);
   });
 
+  it("verifies split platform rules by ID and rejects a conflicting feed rule", () => {
+    const creative = { id: "200", ...buildCreativePayload(group, [video], uploaded, copy) } as OriginalMediaReadback;
+    const spec = creative.asset_feed_spec!;
+    const rules = spec.asset_customization_rules!;
+    spec.videos!.forEach((v, index) => {
+      v.adlabels = [{ id: String(index + 1) }];
+      rules[index].video_label = { id: String(index + 1) };
+    });
+    rules[1].customization_spec = { publisher_platforms: ["facebook"], facebook_positions: ["feed"] };
+    rules.push({ video_label: { id: "2" }, customization_spec: { publisher_platforms: ["instagram"], instagram_positions: ["stream"] } });
+    expect(() => verifyOriginalMedia(creative, "200", group, uploaded)).not.toThrow();
+    rules.push({ video_label: { id: "1" }, customization_spec: { facebook_positions: ["feed"] } });
+    expect(() => verifyOriginalMedia(creative, "200", group, uploaded)).toThrow(/Zuordnung/);
+  });
+
   it.each(["portrait", "square"] as const)("encodes a real %s MP4 with the correct pixels and optional audio", async (format) => {
     const portrait = format === "portrait";
     const input = execFileSync(ffmpeg!, [
