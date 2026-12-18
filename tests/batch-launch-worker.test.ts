@@ -234,19 +234,28 @@ describe("resumable paused batch worker", () => {
     ["PAUSED", "222", [], false],
     ["PAUSED", "111", [{ id: "300" }], false],
     ["PAUSED", "111", undefined, false]
-  ] as const)("checks the paused, empty ad set before retrying the first crop (%s, %s, %j)", async (status, account_id, data, allowed) => {
+  ] as const)("checks the paused, empty ad set just before the first resumed ad (%s, %s, %j)", async (status, account_id, data, allowed) => {
     row.state.adsetId = "100";
     row.payload.input.groups = [{ ...launchInput.groups[0], feedFileId: null, storyFileId: story.id,
       videoCrops: { portrait: 50, square: 50 } }];
     row.payload.files = [{ ...story, kind: "video", mimeType: "video/mp4" }];
     row.state.media.story = { videoId: "123", ready: true, videoCrops: { portrait: {} } };
-    mocks.request.mockResolvedValueOnce({ status, account_id }).mockResolvedValueOnce({ data });
+    mocks.crop.mockResolvedValueOnce("124");
+    await processBatchLaunch("client", "job");
+    expect(row.state.checkEmptyBeforeFirstAd).toBe(true);
+    expect(mocks.request).not.toHaveBeenCalled();
+    row.state.media.story.videoCrops = {
+      portrait: { videoId: "124", ready: true }, square: { videoId: "125", ready: true }
+    };
+    row.state.ads["ad-1"] = { creativeId: "200", originalMediaVerified: true };
+    mocks.request.mockResolvedValueOnce({ status, account_id, ads: { data } });
     await processBatchLaunch("client", "job");
     expect(row.status).toBe(allowed ? "running" : "failed");
-    expect(row.state.media.story.videoCrops?.portrait).toEqual(allowed ? undefined : {});
+    expect(row.state.checkEmptyBeforeFirstAd).toBe(allowed ? undefined : true);
     expect(row.state.media.story.videoId).toBe("123");
-    expect(mocks.request.mock.calls).toEqual([["100?fields=status,account_id"], ["100/ads?fields=id&limit=1"]]);
-    expect(mocks.crop).not.toHaveBeenCalled();
+    expect(mocks.request.mock.calls[0]).toEqual(["100?fields=status,account_id,ads.limit(1).summary(total_count){id}"]);
+    expect(mocks.request.mock.calls.length).toBe(allowed ? 2 : 1);
+    expect(!!row.state.ads["ad-1"].adId).toBe(allowed);
   });
   it("stops before encoding and sending to Meta when the queue lease cannot be extended", async () => {
     row.state.adsetId = "100";

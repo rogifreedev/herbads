@@ -136,9 +136,18 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
   }
 
   async function ensureCreatedAdsetPaused(adsetId: string, checkVideoFeed: boolean) {
-    const parent = await metaLaunchRequest<{ status?: string; targeting?: Record<string, unknown> }>(
-      `${adsetId}?fields=${checkVideoFeed ? "status,targeting" : "status"}`
-    );
+    // Reuse the pre-write status check for resumed crops. A separate ads list
+    // request before encoding was rate limited and could go stale during upload.
+    const fields = checkVideoFeed ? "status,targeting" : "status";
+    const extra = state.checkEmptyBeforeFirstAd ? ",account_id,ads.limit(1).summary(total_count){id}" : "";
+    const parent = await metaLaunchRequest<{
+      status?: string; targeting?: Record<string, unknown>; account_id?: string;
+      ads?: { data?: { id: string }[]; summary?: { total_count?: number } };
+    }>(`${adsetId}?fields=${fields}${extra}`);
+    if (state.checkEmptyBeforeFirstAd && (parent.status !== "PAUSED" ||
+        String(parent.account_id) !== metaAccountId.replace(/^act_/, "") ||
+        !Array.isArray(parent.ads?.data) || parent.ads.data.length || (parent.ads.summary?.total_count ?? 0) !== 0))
+      throw new Error("Vor der ersten Anzeige muss das fortgesetzte Adset im gewählten Konto pausiert und leer sein. Bitte in Meta prüfen.");
     if (parent.status === "PAUSED") {
       if (checkVideoFeed && (!parent.targeting || !allowsFacebookFeed(parent.targeting)))
         throw new Error("Meta bestätigt den Facebook-Feed für das einzelne 9:16-Video nicht. Das Adset bleibt pausiert. Bitte die Platzierungen prüfen.");
@@ -337,19 +346,9 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
             const existing = crops[format];
             if (existing?.videoId) {
               await pollVideo(existing, source.name);
-            } else if (existing && !Object.values(state.ads).some((item) => item.adId)) {
-              // An empty crop entry survives an interrupted/failed encode. The
-              // operator may have completed the ad set manually in the meantime.
-              const [parent, ads] = await Promise.all([
-                metaLaunchRequest<{ status?: string; account_id?: string }>(`${state.adsetId}?fields=status,account_id`),
-                metaLaunchRequest<{ data?: { id: string }[] }>(`${state.adsetId}/ads?fields=id&limit=1`)
-              ]);
-              if (parent.status !== "PAUSED" || String(parent.account_id) !== metaAccountId.replace(/^act_/, "") ||
-                  !Array.isArray(ads.data) || ads.data.length)
-                throw new Error("Vor dem erneuten Zuschnitt muss das Adset im gewählten Konto pausiert und leer sein. Bitte in Meta prüfen.");
-              delete crops[format];
-              state.step = "upload";
             } else {
+              if (existing && !Object.values(state.ads).some((item) => item.adId))
+                state.checkEmptyBeforeFirstAd = true;
               state.step = "upload";
               await extendCropLeases();
               const crop = (crops[format] ??= {});
@@ -421,6 +420,7 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
                 status: "ACTIVE"
               });
               ad.activated = true;
+              delete state.checkEmptyBeforeFirstAd;
             }
           }
           delete state.inFlight;

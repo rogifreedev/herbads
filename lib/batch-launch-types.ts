@@ -175,6 +175,7 @@ export type BatchUploadedMedia = {
 };
 
 export type BatchLaunchState = {
+  checkEmptyBeforeFirstAd?: boolean;
   validated?: boolean;
   savedAdIds?: string[];
   adsetId?: string;
