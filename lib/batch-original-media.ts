@@ -31,7 +31,7 @@ export function originalCreativeFields(kind: BatchMediaFile["kind"], pair: boole
 }
 
 type AssetLabel = { id?: string; name?: string };
-type Asset = { hash?: string; video_id?: string; image_crops?: Record<string, number[][]>; adlabels?: AssetLabel[] };
+type Asset = { hash?: string; video_id?: string; thumbnail_url?: string; image_crops?: Record<string, number[][]>; adlabels?: AssetLabel[] };
 type VideoRule = {
   video_label?: AssetLabel;
   priority?: number;
@@ -51,11 +51,32 @@ export type OriginalMediaReadback = {
   asset_feed_spec?: { images?: Asset[]; videos?: Asset[]; audios?: unknown[]; asset_customization_rules?: VideoRule[] };
 };
 
+// Meta rotates CDN hosts and signatures. Keep the entire asset path, including
+// the unique file name, and never resolve or fetch URLs from the creative.
+function thumbnailKey(url?: string) {
+  if (!url || !URL.canParse(url)) return;
+  const { protocol, hostname, pathname } = new URL(url);
+  if (protocol === "https:" && hostname.endsWith(".fbcdn.net") && /\/[^/]+\.jpg$/i.test(pathname)) return pathname;
+}
+
 export function verifyVideoCrops(creative: OriginalMediaReadback, original: BatchUploadedMedia) {
   const feed = creative.asset_feed_spec;
   const rules = feed?.asset_customization_rules ?? [];
-  const expected = [original.videoId, original.videoCrops?.portrait?.videoId, original.videoCrops?.square?.videoId];
+  const uploads = [original, original.videoCrops?.portrait, original.videoCrops?.square];
+  const expected = uploads.map((item) => item?.videoId);
+  const thumbnails = uploads.map((item) => thumbnailKey(item?.thumbnailUrl));
+  const labels = ["batch_story", "batch_feed", "batch_square"];
   const videos = feed?.videos ?? [];
+  const ids = videos.map((v) => String(v.video_id ?? ""));
+  // Some creatives are returned with three new video IDs. Only accept that
+  // case with a one-to-one match on both submitted labels and unique thumbnails.
+  const allReissued = ids.every((id) => !expected.includes(id)) &&
+    thumbnails.every(Boolean) && new Set(thumbnails).size === 3;
+  const indices = videos.map((video, i) => {
+    if (!allReissued) return expected.indexOf(ids[i]);
+    const index = thumbnails.indexOf(thumbnailKey(video.thumbnail_url));
+    return index >= 0 && video.adlabels?.some((l) => l.name === labels[index]) ? index : -1;
+  });
   // Match by Meta's label IDs when present. Its readback can split a rule by platform.
   const bindings = rules.map((rule) => {
     const target = rule.video_label;
@@ -64,7 +85,7 @@ export function verifyVideoCrops(creative: OriginalMediaReadback, original: Batc
     ));
     return {
       priority: rule.priority, fallback: rule.is_default, spec: rule.customization_spec,
-      index: bound.length === 1 ? expected.indexOf(bound[0].video_id) : -1
+      index: bound.length === 1 ? indices[videos.indexOf(bound[0])] : -1
     };
   });
   function assigned(index: number, platform: "facebook" | "instagram", position: string) {
@@ -75,19 +96,24 @@ export function verifyVideoCrops(creative: OriginalMediaReadback, original: Batc
   }
   const defaults = bindings.filter(({ spec }) => !spec?.publisher_platforms?.length &&
     !spec?.facebook_positions?.length && !spec?.instagram_positions?.length);
-  if (new Set(expected).size !== 3 || expected.some((id) => !id || !videos.some((v) => v.video_id === id)) ||
+  if (new Set(expected).size !== 3 || expected.some((id) => !id) || videos.length !== 3 ||
+      ids.some((id) => !/^\d+$/.test(id)) || new Set(ids).size !== 3 ||
+      ![0, 1, 2].every((index) => indices.includes(index)) ||
       !assigned(0, "facebook", "story") || !assigned(0, "facebook", "facebook_reels") ||
       !assigned(0, "instagram", "story") || !assigned(0, "instagram", "reels") ||
       !assigned(1, "facebook", "feed") || !assigned(1, "instagram", "stream") ||
       defaults.length !== 1 || defaults[0].index !== 2) {
     // Keep diagnostics free of video IDs, thumbnail URLs, copy and account details.
     console.warn("batch-crop-bindings", JSON.stringify({
-      videos: videos.map((v) => [expected.indexOf(v.video_id), v.adlabels?.length]),
+      videos: videos.map((v) => [expected.indexOf(v.video_id), typeof v.video_id,
+        v.adlabels?.map((l) => labels.indexOf(l.name ?? "")), !!v.thumbnail_url,
+        thumbnails.indexOf(thumbnailKey(v.thumbnail_url))]),
       rules: bindings.map(({ index, priority, fallback, spec }) =>
         [index, priority, fallback, spec?.publisher_platforms, spec?.facebook_positions, spec?.instagram_positions])
     }));
     throw new Error("Meta hat die Zuordnung der Videos für 9:16, 4:5 und 1:1 nicht bestätigt. Anzeige angehalten.");
   }
+  return ids;
 }
 
 // Read the actual creative before creating its ad. A missing reply or an
@@ -121,13 +147,9 @@ export function verifyOriginalMedia(
   const video = creative.object_story_spec?.video_data;
   if (video?.video_id) videos.push(video);
   const assets = image ? images : videos;
-  const expected = ids.map((key) => image ? uploaded[key]?.imageHash : uploaded[key]?.videoId);
-  if (group.videoCrops) {
-    const original = uploaded[ids[0]];
-    verifyVideoCrops(creative, original);
-    expected.push(original.videoCrops?.portrait?.videoId, original.videoCrops?.square?.videoId);
-  }
-  const actual = new Set(assets.map((asset) => image ? asset.hash : asset.video_id));
+  const expected = group.videoCrops ? verifyVideoCrops(creative, uploaded[ids[0]]) :
+    ids.map((key) => image ? uploaded[key]?.imageHash : uploaded[key]?.videoId);
+  const actual = new Set(assets.map((asset) => image ? asset.hash : String(asset.video_id ?? "")));
   if ((image ? videos : images).length || actual.size !== new Set(expected).size ||
       expected.some((key) => !key || !actual.has(key)))
     throw new Error("Die von Meta bestätigten Medien stimmen nicht mit der Drive-Auswahl überein. Anzeige angehalten.");

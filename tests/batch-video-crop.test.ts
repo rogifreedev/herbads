@@ -44,6 +44,26 @@ describe("single vertical batch videos", () => {
     expect(() => buildCreativePayload(group, [video], { story: asset("1") }, copy)).toThrow(/Videozuschnitte/);
   });
 
+  it("requires three unique matching Meta thumbnails and labels when all IDs are reissued", () => {
+    const saved = structuredClone(uploaded);
+    [saved.story, saved.story.videoCrops.portrait, saved.story.videoCrops.square].forEach((item, i) => {
+      item.thumbnailUrl = `https://scontent-1.xx.fbcdn.net/v/t15/clip_${i}.jpg?old`;
+    });
+    const creative = { id: "200", ...buildCreativePayload(group, [video], saved, copy) } as OriginalMediaReadback;
+    const videos = creative.asset_feed_spec!.videos!;
+    videos.forEach((v, i) => {
+      v.video_id = String(101 + i);
+      v.thumbnail_url = `https://scontent-2.xx.fbcdn.net/v/t15/clip_${i}.jpg?new`;
+    });
+    expect(() => verifyOriginalMedia(creative, "200", group, saved)).not.toThrow();
+    videos[0].video_id = "1";
+    expect(() => verifyOriginalMedia(creative, "200", group, saved)).toThrow(/Zuordnung/);
+    videos[0].video_id = "101";
+    videos[0].thumbnail_url = videos[2].thumbnail_url;
+    expect(() => verifyOriginalMedia(creative, "200", group, saved)).toThrow(/Zuordnung/);
+    videos[0].thumbnail_url = "https://fakefbcdn.net/v/t15/clip_0.jpg";
+    expect(() => verifyOriginalMedia(creative, "200", group, saved)).toThrow(/Zuordnung/);
+  });
   it("verifies split platform rules by ID and rejects a conflicting feed rule", () => {
     const creative = { id: "200", ...buildCreativePayload(group, [video], uploaded, copy) } as OriginalMediaReadback;
     const spec = creative.asset_feed_spec!;
