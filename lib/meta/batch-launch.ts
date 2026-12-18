@@ -43,7 +43,9 @@ export async function metaLaunchRequest<T>(
       headers,
       body: isForm ? data : data ? JSON.stringify(data) : undefined,
       cache: "no-store",
-      signal: AbortSignal.timeout(35000)
+      // Only a finished crop uses a single multipart source. Resumable chunks
+      // and other Graph requests keep the normal per-step timeout.
+      signal: AbortSignal.timeout(video && isForm && data.has("source") ? 60_000 : 35_000)
     });
   } catch {
     throw new MetaLaunchError(

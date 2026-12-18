@@ -221,7 +221,50 @@ describe("resumable paused batch worker", () => {
     await processBatchLaunch("client", "job");
     expect(row.state.ads.B.creativeId).toBe("200");
     expect(mocks.crop).toHaveBeenCalledTimes(2);
+    for (const table of ["batch_upload_runtime", "batch_launch_jobs"]) {
+      const reservations = writes.filter((w) => w.table === table && w.values.lease_until);
+      expect(reservations).toHaveLength(2);
+      expect(Date.parse(String(reservations[0].values.lease_until))).toBeGreaterThan(Date.now() + 300_000);
+    }
     expect(mocks.request.mock.calls.filter(([path]) => path.endsWith("/advideos"))).toHaveLength(2);
+  });
+  it.each([
+    ["PAUSED", "111", [], true],
+    ["ACTIVE", "111", [], false],
+    ["PAUSED", "222", [], false],
+    ["PAUSED", "111", [{ id: "300" }], false],
+    ["PAUSED", "111", undefined, false]
+  ] as const)("checks the paused, empty ad set before retrying the first crop (%s, %s, %j)", async (status, account_id, data, allowed) => {
+    row.state.adsetId = "100";
+    row.payload.input.groups = [{ ...launchInput.groups[0], feedFileId: null, storyFileId: story.id,
+      videoCrops: { portrait: 50, square: 50 } }];
+    row.payload.files = [{ ...story, kind: "video", mimeType: "video/mp4" }];
+    row.state.media.story = { videoId: "123", ready: true, videoCrops: { portrait: {} } };
+    mocks.request.mockResolvedValueOnce({ status, account_id }).mockResolvedValueOnce({ data });
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe(allowed ? "running" : "failed");
+    expect(row.state.media.story.videoCrops?.portrait).toEqual(allowed ? undefined : {});
+    expect(row.state.media.story.videoId).toBe("123");
+    expect(mocks.request.mock.calls).toEqual([["100?fields=status,account_id"], ["100/ads?fields=id&limit=1"]]);
+    expect(mocks.crop).not.toHaveBeenCalled();
+  });
+  it("stops before encoding and sending to Meta when the queue lease cannot be extended", async () => {
+    row.state.adsetId = "100";
+    row.payload.input.groups = [{ ...launchInput.groups[0], feedFileId: null, storyFileId: story.id,
+      videoCrops: { portrait: 50, square: 50 } }];
+    row.payload.files = [{ ...story, kind: "video", mimeType: "video/mp4" }];
+    row.state.media.story = { videoId: "123", ready: true };
+    const db = mocks.database();
+    mocks.database.mockReturnValueOnce({ ...db, from: () => {
+      const query = { update: () => query, eq: () => query, select: () => query, single: async () => ({ data: null }) };
+      return query;
+    } });
+    await processBatchLaunch("client", "job");
+    expect(row.status).toBe("failed");
+    expect(row.error).toContain("Warteschlange");
+    expect(row.state.inFlight).toBeUndefined();
+    expect(mocks.crop).not.toHaveBeenCalled();
+    expect(mocks.request).not.toHaveBeenCalled();
   });
   it.each([
     { targeting: { geo_locations: { countries: ["DE"] } }, allowed: true },

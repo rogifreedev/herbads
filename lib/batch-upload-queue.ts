@@ -19,7 +19,7 @@ export async function processBatchUploadQueue() {
   const { data, error } = await db.rpc("claim_batch_upload_queue", { p_token: token });
   if (error) throw new Error(error.message);
   if (!data) return { busy: true, steps: 0 };
-  // Reserve up to 48s for Drive + encoding and 35s for Meta below the 120s route limit.
+  // A final crop may take 185s plus a 60s upload. Only start steps in the first 30s.
   const deadline = Date.now() + 30_000;
   let steps = 0;
   let failure: string | null = null;

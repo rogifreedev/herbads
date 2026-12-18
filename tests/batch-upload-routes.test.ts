@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
+  after: vi.fn(),
   authorize: vi.fn(),
   process: vi.fn(),
   control: vi.fn(),
   getJob: vi.fn(),
   map: vi.fn()
 }));
+vi.mock("next/server", async (original) => ({ ...await original<typeof import("next/server")>(), after: mocks.after }));
 vi.mock("@/lib/batch-upload-queue", () => ({
   authorizeBatchUploadWorker: mocks.authorize,
   processBatchUploadQueue: mocks.process,
@@ -29,6 +31,7 @@ describe("background upload routes", () => {
       401
     );
     expect(mocks.process).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
     mocks.authorize.mockResolvedValue(true);
     expect(
       (
@@ -39,8 +42,12 @@ describe("background upload routes", () => {
           })
         )
       ).status
-    ).toBe(200);
+    ).toBe(202);
     expect(mocks.authorize).toHaveBeenLastCalledWith("token");
+    expect(mocks.process).not.toHaveBeenCalled();
+    expect(mocks.after).toHaveBeenCalledOnce();
+    await mocks.after.mock.calls[0][0]();
+    expect(mocks.process).toHaveBeenCalledOnce();
   });
   it("polling and legacy empty POST requests only read state, never advance or resume jobs", async () => {
     await GET(new Request("https://example.com/job"), context);

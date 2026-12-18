@@ -103,6 +103,18 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
     return createdId(result);
   }
 
+  async function extendCropLeases() {
+    // Both initial leases last 180s. Only extend leases that we still own.
+    // On success the usual persist/release calls clear them immediately.
+    const lease_until = new Date(Date.now() + 320_000).toISOString();
+    const queue = await db.from("batch_upload_runtime").update({ lease_until })
+      .eq("singleton", true).eq("lease_token", queueToken).select("singleton").single();
+    if (queue.error || !queue.data) throw new Error("Die Upload-Warteschlange konnte nicht reserviert werden.");
+    const step = await db.from("batch_launch_jobs").update({ lease_until })
+      .eq("client_id", clientId).eq("id", jobId).eq("lease_token", token).select("id").single();
+    if (step.error || !step.data) throw new Error("Der Upload konnte nicht für den Videozuschnitt reserviert werden.");
+  }
+
   async function pollVideo(media: BatchUploadedMedia, name: string) {
     state.step = "processing";
     const result = await metaLaunchRequest<{
@@ -321,11 +333,25 @@ export async function processBatchLaunch(clientId: string, jobId: string, queueT
           const format = crops && (videoCropFormats.find((key) => !crops[key]?.videoId) ??
             videoCropFormats.find((key) => !crops[key]?.ready));
           if (source && crops && format && group.videoCrops) {
-            const crop = (crops[format] ??= {});
-            if (crop.videoId) {
-              await pollVideo(crop, source.name);
+            const existing = crops[format];
+            if (existing?.videoId) {
+              await pollVideo(existing, source.name);
+            } else if (existing && !Object.values(state.ads).some((item) => item.adId)) {
+              // An empty crop entry survives an interrupted/failed encode. The
+              // operator may have completed the ad set manually in the meantime.
+              const [parent, ads] = await Promise.all([
+                metaLaunchRequest<{ status?: string; account_id?: string }>(`${state.adsetId}?fields=status,account_id`),
+                metaLaunchRequest<{ data?: { id: string }[] }>(`${state.adsetId}/ads?fields=id&limit=1`)
+              ]);
+              if (parent.status !== "PAUSED" || String(parent.account_id) !== metaAccountId.replace(/^act_/, "") ||
+                  !Array.isArray(ads.data) || ads.data.length)
+                throw new Error("Vor dem erneuten Zuschnitt muss das Adset im gewählten Konto pausiert und leer sein. Bitte in Meta prüfen.");
+              delete crops[format];
+              state.step = "upload";
             } else {
               state.step = "upload";
+              await extendCropLeases();
+              const crop = (crops[format] ??= {});
               crop.videoId = await withCroppedVideo(source, format, group.videoCrops[format], clientId, (blob, name) => {
                 const form = new FormData();
                 form.set("source", blob, name);

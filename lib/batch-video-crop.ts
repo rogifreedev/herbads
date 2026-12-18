@@ -32,22 +32,39 @@ export async function withCroppedVideo<T>(
   const dir = await mkdtemp(join(tmpdir(), "herbads-crop-"));
   const input = join(dir, "drive.mov");
   const output = join(dir, "crop.mp4");
-  // The queue may already have spent 30s of its 120s request. Reserve 35s for Meta and time to persist.
-  const deadline = Date.now() + 48_000;
+  // 300s worker: 30s dispatch window + 185s Drive/encode + 60s Meta + 25s overhead.
+  const started = Date.now();
+  const deadline = started + 185_000;
   try {
     await downloadCropSource(file, input, clientId);
+    const encodingStarted = Date.now();
+    if (encodingStarted >= deadline) throw new Error(`Zeitlimit beim Laden von ${file.name} aus Google Drive erreicht.`);
     try {
       await encode(ffmpeg, [
         "-hide_banner", "-loglevel", "error", "-nostdin", "-xerror",
         "-protocol_whitelist", "file", "-f", "mov", "-threads", "2", "-i", input,
         "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
         "-vf", `crop=w=${w}:h=${h}:x=${x}:y=${y}:exact=1,setsar=1`,
-        "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "18",
+        "-c:v", "libx264", "-threads", "2", "-preset", "superfast", "-crf", "18",
+        "-maxrate", "10M", "-bufsize", "20M",
         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", output
-      ], { windowsHide: true, timeout: Math.max(1, deadline - Date.now()), killSignal: "SIGKILL",
+      ], { windowsHide: true, timeout: deadline - encodingStarted, killSignal: "SIGKILL",
         env: { NODE_ENV: process.env.NODE_ENV, SystemRoot: process.env.SystemRoot } });
-    } catch {
-      throw new Error(`Videozuschnitt für ${file.name} fehlgeschlagen oder Zeitlimit erreicht. Bitte ein eigenes Feed-Video zuordnen oder das Original wählen.`);
+    } catch (error) {
+      const { code, killed, signal, stderr } = error as {
+        code?: number | string; killed?: boolean; signal?: string; stderr?: string;
+      };
+      const timeout = killed && Date.now() >= deadline - 100;
+      // Never log the full child process error (command line, paths or source metadata).
+      const reason = timeout ? "timeout" : code === "ENOENT" || code === "EACCES" ? "binary" :
+        stderr?.includes("No space left on device") ? "disk" : "encode";
+      console.error("batch-video-crop", { reason, format, code, signal, bytes: file.size,
+        downloadMs: encodingStarted - started, encodeMs: Date.now() - encodingStarted });
+      if (reason === "timeout")
+        throw new Error(`Videozuschnitt für ${file.name} hat das Zeitlimit von 185 Sekunden erreicht. Bitte ein kürzeres Video oder ein eigenes Feed-Video zuordnen.`);
+      if (reason === "binary") throw new Error("Der Video-Encoder konnte auf dem Server nicht gestartet werden.");
+      if (reason === "disk") throw new Error(`Zu wenig temporärer Speicher für den Zuschnitt von ${file.name}.`);
+      throw new Error(`Videozuschnitt für ${file.name} fehlgeschlagen (FFmpeg ${code ?? signal ?? "unbekannt"}). Bitte die Videodatei prüfen.`);
     }
     const source = await openAsBlob(output, { type: "video/mp4" });
     if (!source.size) throw new Error("Der Videozuschnitt ist leer.");
